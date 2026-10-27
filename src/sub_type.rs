@@ -48,6 +48,10 @@ pub enum SubType {
     ProfileLike, // 个人资料点赞
     Honor,       // 群荣誉变更
 
+    GroupName,
+    GrayTip,
+    Disband,
+
     None, // 无子类型/未知
 }
 
@@ -100,6 +104,9 @@ impl Serialize for SubType {
             SubType::Title => serializer.serialize_str("title"),
             SubType::ProfileLike => serializer.serialize_str("profile_like"),
 
+            SubType::GroupName => serializer.serialize_str("group_name"),
+            SubType::GrayTip => serializer.serialize_str("gray_tip"),
+            SubType::Disband => serializer.serialize_str("disband"),
             SubType::None => serializer.serialize_str("none"),
         }
     }
@@ -158,6 +165,9 @@ impl<'de> Deserialize<'de> for SubType {
             "title" => Ok(Self::Title),
             "profile_like" => Ok(Self::ProfileLike),
 
+            "group_name" => Ok(Self::GroupName),
+            "gray_tip" => Ok(Self::GrayTip),
+            "disband" => Ok(Self::Disband),
             _ => Ok(Self::None),
         }
     }

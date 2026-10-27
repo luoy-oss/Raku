@@ -30,6 +30,49 @@ _✨ 一个专注于高效、跨平台的 QQ 机器人 ✨_
 
 
 
+
+### NapCat 对接（0.1.0-beta.13）
+
+API 连接使用单个后台读任务，按唯一 `echo` 分派响应，并将事件送入独立通道。
+并发调用不持有全局 Sender 锁或写锁等待响应。`retcode`/`status` 失败会返回
+`LNErr::Api`；超时和取消均清理等待者，断线立即唤醒请求并在后台持续重连。
+连接日志不记录 Token。
+
+`config/example.toml` 新增 `napcat.event_source`：
+
+```toml
+[napcat]
+event_source = "forward"
+ws_server_host = "127.0.0.1"
+ws_server_port = 3000
+timeout_seconds = 10
+token = "your_token"
+ws_client_host = "0.0.0.0"
+ws_client_port = 7000
+```
+
+`forward` 直接消费正向 API WebSocket 上的事件，不启动反向事件监听。
+`reverse` 使用原有反向连接，保持旧配置行为；API 连接上的事件仍会被正常分流。
+两种来源只选择一种，避免 NapCat 同时上报的消息被重复处理。
+反向连接各自独立读取，闲置连接不会阻塞其他客户端。
+
+核心与 Rust SDK 共用 `SendRequest` / `SendAction` 线协议。SDK 消息段发送、任意
+`call` 和带返回值的 `query` 均已接入；查询结果通过 `luo9_api_response` 定向回传。
+成功发送后仍发布 `luo9_sent` 回执，结构化消息附带 `message_format` 和 `segments`。
+接收消息优先解析数组消息段并构造正确转义的 CQ，保留图片 URL、有符号消息 ID
+和 `message_sent` 标记；通知额外保存 `raw_event`，避免新版字段丢失。
+
+`Sender::call` 返回成功响应的 `data`，可调用全部 NapCat 扩展接口；另提供
+58 个常用方法。旧 `send_api`、文本发送和登录信息方法仍返回完整响应，现会检查错误。
+SDK 同步查询请在插件工作线程使用 `luo9_sdk::napcat::ApiClient`。
+
+本地构建依赖相邻目录 `../luo9_sdk_rust`（`0.8.0-beta.3`）。单独发布到 crates.io
+时先发布 SDK，再发布依赖它的项目；本次修改只更新仓库，不自动发布。
+
+验证覆盖 WebSocket 并发/乱序/心跳、请求取消/超时/迟到响应、SDK 总线到 WebSocket
+的完整查询链路，以及错误回传和消息段兼容。真实 QQ 权限及 NapCat 版本行为仍需
+在实际部署环境确认。参考 [NapCat 官方文档](https://napneko.github.io/onebot/api)。
+
 ### 参与贡献
 
 我们欢迎任何形式的贡献！

@@ -22,6 +22,36 @@ pub struct NapcatConfig {
     pub ws_server_port: u16,
     pub timeout_seconds: u64,
     pub token: String,
+    /// reverse：旧反向 WS 事件连接；forward：直接消费 API 正向 WS 事件。
+    #[serde(default)]
+    pub event_source: EventSource,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EventSource {
+    #[default]
+    Reverse,
+    Forward,
+}
+
+#[cfg(test)]
+mod napcat_config_tests {
+    use super::*;
+    #[test]
+    fn event_source_is_explicit_and_old_configs_keep_reverse_mode() {
+        let example = include_str!("../config/example.toml");
+        let config: LNConfig = toml::from_str(example).unwrap();
+        assert_eq!(config.napcat.event_source, EventSource::Reverse);
+        let old: LNConfig =
+            toml::from_str(&example.replace("event_source = \"reverse\"", "")).unwrap();
+        assert_eq!(old.napcat.event_source, EventSource::Reverse);
+        let forward: LNConfig = toml::from_str(
+            &example.replace("event_source = \"reverse\"", "event_source = \"forward\""),
+        )
+        .unwrap();
+        assert_eq!(forward.napcat.event_source, EventSource::Forward);
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

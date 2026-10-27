@@ -107,6 +107,8 @@ pub struct Notice {
     pub title: Option<String>,
     pub flag: Option<String>,
     pub comment: Option<String>,
+    /// 保留新增/未知事件字段，插件可直接访问完整原始事件。
+    pub raw_event: Value,
 }
 
 impl Notice {
@@ -207,6 +209,7 @@ impl Notice {
             title,
             flag,
             comment,
+            raw_event: data,
         }
     }
 }

@@ -13,6 +13,7 @@ pub const TOPIC_TASK_MISO: &str = "luo9_task_miso";
 pub const TOPIC_TASK: &str = "luo9_task";
 pub const TOPIC_SEND: &str = "luo9_send";
 pub const TOPIC_SENT: &str = "luo9_sent";
+pub use luo9_sdk::napcat::TOPIC_RESPONSE;
 pub const TOPIC_VERSION: &str = "luo9_version";
 pub const TOPIC_VERSION_REPLY: &str = "luo9_version_reply";
 
@@ -49,10 +50,11 @@ where
     F: Fn(String) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = ()> + Send,
 {
+    // 在返回前完成订阅，避免刚加载的插件发布查询时接收器尚未就绪。
+    let sub_id = Bus::topic(topic_name)
+        .subscribe()
+        .unwrap_or_else(|e| panic!("订阅 {} topic 失败: {:?}", topic_name, e));
     tokio::spawn(async move {
-        let sub_id = Bus::topic(topic_name)
-            .subscribe()
-            .unwrap_or_else(|e| panic!("订阅 {} topic 失败: {:?}", topic_name, e));
         info!(
             "bus 接收器已启动: topic={}, subscriber_id={}",
             topic_name, sub_id
@@ -66,6 +68,7 @@ where
 
             match result {
                 Ok(json) => handler(json).await,
+                Err(BusError::Unsubscribed) => break,
                 Err(e) => error!("bus wait_pop 失败: {:?}", e),
             }
         }

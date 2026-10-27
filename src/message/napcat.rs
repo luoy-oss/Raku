@@ -71,15 +71,16 @@ pub struct Message {
     pub sender: Sender,
     pub anonymous: Option<Anonymous>,
     pub message_format: String,
+    pub segments: Vec<luo9_sdk::segment::Segment>,
+    pub signed_message_id: Option<i64>,
+    pub target_id: Option<u64>,
 }
 
-fn decode_html_entities(s: &str) -> String {
-    s.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&apos;", "'")
+fn unsigned_id(value: &Value) -> Option<u64> {
+    value.as_u64().or_else(|| value.as_str()?.parse().ok())
+}
+fn signed_id(value: &Value) -> Option<i64> {
+    value.as_i64().or_else(|| value.as_str()?.parse().ok())
 }
 
 impl Message {
@@ -95,31 +96,53 @@ impl Message {
 
         let message_id = data
             .get("message_id")
-            .and_then(|v| v.as_u64())
+            .and_then(|v| unsigned_id(v))
             .or_else(|| {
                 data.get("message_id")
                     .and_then(|v| v.as_str().and_then(|s| s.parse().ok()))
             })
             .unwrap_or(0);
 
-        let message_seq = data.get("message_seq").and_then(|v| v.as_u64());
-        let real_id = data.get("real_id").and_then(|v| v.as_u64());
+        let message_seq = data.get("message_seq").and_then(|v| unsigned_id(v));
+        let real_id = data.get("real_id").and_then(|v| unsigned_id(v));
         let real_seq = data
             .get("real_seq")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
 
-        let user_id = data.get("user_id").and_then(|v| v.as_u64()).unwrap_or(0);
-        let group_id = data.get("group_id").and_then(|v| v.as_u64());
+        let user_id = data
+            .get("user_id")
+            .and_then(|v| unsigned_id(v))
+            .unwrap_or(0);
+        let group_id = data.get("group_id").and_then(|v| unsigned_id(v));
 
-        let raw_message = data
-            .get("raw_message")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let raw_message = decode_html_entities(&raw_message);
+        let mut segments: Vec<luo9_sdk::segment::Segment> = data
+            .get("message")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| serde_json::from_value(item.clone()).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let raw_message = if data.get("message").is_some_and(Value::is_array) {
+            segments
+                .iter()
+                .map(luo9_sdk::segment::Segment::to_cq)
+                .collect()
+        } else {
+            data.get("raw_message")
+                .and_then(Value::as_str)
+                .or_else(|| data.get("message").and_then(Value::as_str))
+                .unwrap_or("")
+                .to_owned()
+        };
+        if !data.get("message").is_some_and(Value::is_array) {
+            segments = luo9_sdk::segment::from_cq(&raw_message);
+        }
 
-        let font = data.get("font").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+        let font = data.get("font").and_then(|v| unsigned_id(v)).unwrap_or(0) as u32;
 
         let sender: Sender = data
             .get("sender")
@@ -150,13 +173,20 @@ impl Message {
             .unwrap_or("array")
             .to_string();
 
-        let time = data.get("time").and_then(|v| v.as_u64()).unwrap_or(0);
-        let self_id = data.get("self_id").and_then(|v| v.as_u64()).unwrap_or(0);
+        let time = data.get("time").and_then(|v| unsigned_id(v)).unwrap_or(0);
+        let self_id = data
+            .get("self_id")
+            .and_then(|v| unsigned_id(v))
+            .unwrap_or(0);
 
         Self {
             time,
             self_id,
-            post_type: "message".to_string(),
+            post_type: data
+                .get("post_type")
+                .and_then(Value::as_str)
+                .unwrap_or("message")
+                .to_owned(),
             message_type,
             sub_type,
             message_id,
@@ -170,11 +200,56 @@ impl Message {
             sender,
             anonymous,
             message_format,
+            segments,
+            signed_message_id: data.get("message_id").and_then(signed_id),
+            target_id: data.get("target_id").and_then(unsigned_id),
         }
     }
 
     /// 获取纯文本消息内容
     pub fn get_text(&self) -> &str {
         &self.message
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use luo9_sdk::payload::{BusPayload, SubType as SdkSubType};
+    use serde_json::json;
+    #[test]
+    fn image_urls_signed_ids_and_self_messages_reach_sdk() {
+        let message = Message::new(json!({
+            "post_type":"message_sent", "message_type":"group", "group_id":"123", "user_id":"456", "message_id":-7,
+            "message":[{"type":"text","data":{"text":"看图"}}, {"type":"image","data":{"file":"hash", "url":"https://example.test/i?a=1&b=2"}}]
+        }));
+        assert_eq!(message.group_id, Some(123));
+        assert!(
+            message
+                .message
+                .contains("url=https://example.test/i?a=1&amp;b=2")
+        );
+        let payload = json!({"Message": message}).to_string();
+        let BusPayload::Message(message) = BusPayload::parse(&payload).unwrap() else {
+            panic!()
+        };
+        assert_eq!(message.onebot_message_id(), Some(-7));
+        assert_eq!(message.post_type, "message_sent");
+        assert_eq!(message.segments[1].data["file"], "hash");
+    }
+    #[test]
+    fn unknown_notice_subtypes_do_not_break_sdk_parsing() {
+        let subtype: SdkSubType = serde_json::from_str("\"future_subtype\"").unwrap();
+        assert!(matches!(subtype, SdkSubType::None));
+    }
+    #[test]
+    fn string_messages_keep_cq_escaping() {
+        let message = Message::new(
+            json!({"message_type":"private", "message":"[CQ:image,url=https://example.test/a&#44;b]&amp;#91;"}),
+        );
+        assert_eq!(
+            message.message,
+            "[CQ:image,url=https://example.test/a&#44;b]&amp;#91;"
+        );
     }
 }

@@ -845,7 +845,8 @@ async fn api_mirror_select(
 
 async fn api_status(State(state): State<Arc<WebuiState>>) -> impl IntoResponse {
     let plugins = scan_plugins(&state.plugin_dir);
-    let ws_connected = *state.ws_connected.read().await;
+    let ws_connected = crate::plugin::sender::is_connected().await;
+    *state.ws_connected.write().await = ws_connected;
     let resp = StatusResponse {
         start_timestamp: state.start_timestamp,
         plugin_count: plugins.len(),

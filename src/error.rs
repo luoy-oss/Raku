@@ -2,6 +2,14 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum LNErr {
+    #[error("NapCat API 请求超时 ({0}秒)")]
+    Timeout(u64),
+    #[error("NapCat API 连接已关闭")]
+    Closed,
+    #[error("NapCat API 错误 retcode={retcode}: {message}")]
+    Api { retcode: i64, message: String },
+    #[error("无效的 NapCat API 响应: {0}")]
+    InvalidResponse(String),
     #[error("配置错误: {0}")]
     Config(String),
 

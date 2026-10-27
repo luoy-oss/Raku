@@ -1,3 +1,4 @@
+mod napcat_api;
 pub mod receiver;
 pub mod sender;
 
