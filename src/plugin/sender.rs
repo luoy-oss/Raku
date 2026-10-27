@@ -55,7 +55,12 @@ async fn handle_request(request: SendRequest) {
     let sender = GLOBAL_SENDER.lock().await.clone();
     let (api, params) = request.action.api_call();
     let result = match sender {
-        Some(sender) => sender.send_api(api, params.clone()).await,
+        Some(sender) => match &request.action {
+            SendAction::Query { api, params, .. } => {
+                sender.execute_query(api, params.clone()).await
+            }
+            _ => sender.execute_action(&request.action).await,
+        },
         None => Err(LNErr::Closed),
     };
     if let Ok(response) = &result {

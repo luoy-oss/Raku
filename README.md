@@ -56,17 +56,18 @@ ws_client_port = 7000
 两种来源只选择一种，避免 NapCat 同时上报的消息被重复处理。
 反向连接各自独立读取，闲置连接不会阻塞其他客户端。
 
-核心与 Rust SDK 共用 `SendRequest` / `SendAction` 线协议。SDK 消息段发送、任意
-`call` 和带返回值的 `query` 均已接入；查询结果通过 `luo9_api_response` 定向回传。
+核心与 Rust SDK 共用 `SendRequest` / `SendAction` 线协议。SDK 消息段发送和带返回值的
+强类型查询均已接入；查询结果通过 `luo9_api_response` 定向回传。
 成功发送后仍发布 `luo9_sent` 回执，结构化消息附带 `message_format` 和 `segments`。
 接收消息优先解析数组消息段并构造正确转义的 CQ，保留图片 URL、有符号消息 ID
 和 `message_sent` 标记；通知额外保存 `raw_event`，避免新版字段丢失。
 
-`Sender::call` 返回成功响应的 `data`，可调用全部 NapCat 扩展接口；另提供
-58 个常用方法。旧 `send_api`、文本发送和登录信息方法仍返回完整响应，现会检查错误。
+`Sender` 直接提供 58 个常用的强类型 NapCat 方法，例如 `get_group_info`、
+`set_group_ban`、`get_image` 和 `send_group_notice`；底层请求函数只供核心内部桥接，
+插件无需传递 action 字符串。旧文本发送和登录信息方法仍可用，现会检查错误。
 SDK 同步查询请在插件工作线程使用 `luo9_sdk::napcat::ApiClient`。
 
-本地构建依赖相邻目录 `../luo9_sdk_rust`（`0.8.0-beta.3`）。单独发布到 crates.io
+本地构建依赖相邻目录 `../luo9_sdk_rust`（`0.8.0-beta.4`）。单独发布到 crates.io
 时先发布 SDK，再发布依赖它的项目；本次修改只更新仓库，不自动发布。
 
 验证覆盖 WebSocket 并发/乱序/心跳、请求取消/超时/迟到响应、SDK 总线到 WebSocket
