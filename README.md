@@ -67,9 +67,6 @@ ws_client_port = 7000
 插件无需传递 action 字符串。旧文本发送和登录信息方法仍可用，现会检查错误。
 SDK 同步查询请在插件工作线程使用 `luo9_sdk::napcat::ApiClient`。
 
-本地构建依赖相邻目录 `../luo9_sdk_rust`（`0.8.0-beta.4`）。单独发布到 crates.io
-时先发布 SDK，再发布依赖它的项目；本次修改只更新仓库，不自动发布。
-
 验证覆盖 WebSocket 并发/乱序/心跳、请求取消/超时/迟到响应、SDK 总线到 WebSocket
 的完整查询链路，以及错误回传和消息段兼容。真实 QQ 权限及 NapCat 版本行为仍需
 在实际部署环境确认。参考 [NapCat 官方文档](https://napneko.github.io/onebot/api)。
@@ -83,3 +80,4 @@ SDK 同步查询请在插件工作线程使用 `luo9_sdk::napcat::ApiClient`。
 ---
 
 <sub>© 2026 luo9-bot. Built with ❤️ by the community.</sub>
+
