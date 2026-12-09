@@ -268,7 +268,16 @@
           <input type="checkbox" id="log-auto-scroll" checked>
           自动滚动
         </label>
+        <select id="log-level-filter" class="log-filter">
+          <option value="">全部级别</option>
+          <option value="INFO">信息及以上</option>
+          <option value="WARN">警告与错误</option>
+          <option value="ERROR">仅错误</option>
+        </select>
+        <input type="text" id="log-keyword" class="log-filter" placeholder="搜索关键词 / 模块">
         <span id="log-count">0 行</span>
+        <button class="btn btn-sm" id="log-clear-btn">🧹 清屏</button>
+        <button class="btn btn-sm" id="log-copy-btn">📋 复制</button>
         <button class="btn btn-sm" id="log-refresh-btn">🔄 刷新</button>
       </div>
       <div class="log-box" id="log-box"></div>

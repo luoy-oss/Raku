@@ -1,4 +1,6 @@
 [napcat]
+# reverse 保持旧反向 WS；forward 直接接收 API 正向 WS 上的事件
+event_source = "reverse"
 ws_client_host = "0.0.0.0"
 ws_client_port = 7000
 

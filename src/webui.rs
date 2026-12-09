@@ -239,13 +239,15 @@ struct StatusResponse {
 
 #[derive(Deserialize)]
 struct LogQuery {
-    after: Option<usize>,
+    /// 客户端最后看到的日志序号；缺省表示"从头要"
+    after: Option<u64>,
 }
 
 #[derive(Serialize)]
 struct LogResponse {
-    lines: Vec<String>,
-    total: usize,
+    entries: Vec<logger::LogLine>,
+    /// 服务端当前最新序号，客户端下次拿它当 `after`
+    last_seq: u64,
 }
 
 #[derive(Serialize)]
@@ -845,7 +847,8 @@ async fn api_mirror_select(
 
 async fn api_status(State(state): State<Arc<WebuiState>>) -> impl IntoResponse {
     let plugins = scan_plugins(&state.plugin_dir);
-    let ws_connected = *state.ws_connected.read().await;
+    let ws_connected = crate::plugin::sender::is_connected().await;
+    *state.ws_connected.write().await = ws_connected;
     let resp = StatusResponse {
         start_timestamp: state.start_timestamp,
         plugin_count: plugins.len(),
@@ -1035,204 +1038,170 @@ struct InstallQuery {
     version: Option<String>,
 }
 
-/// 从注册表安装插件
-async fn api_plugin_install(
-    State(state): State<Arc<WebuiState>>,
-    Path(name): Path<String>,
-    Query(q): Query<InstallQuery>,
-) -> impl IntoResponse {
-    // 获取可用镜像列表（优先用户选择，否则按延迟排序）
-    let available_mirrors =
-        get_available_mirrors(&state.mirror_cache, &state.user_selected_mirror, "raw").await;
-
-    let registry = match fetch_registry_with_mirrors(&available_mirrors).await {
-        Ok(r) => r,
-        Err(e) => return json_err(StatusCode::BAD_GATEWAY, &format!("获取注册表失败: {e}")),
+/// 解析"要装哪一个版本"：先注册表稳定版，再 beta 缓存里的测试版。
+///
+/// `None` 表示注册表里的最新稳定版。安装与更新共用这一处解析——旧实现里
+/// 更新只取 `versions.first()`，于是"打开测试版"之后已安装的插件永远看不到、
+/// 也换不到测试版，只能卸载重装。
+async fn resolve_plugin_version(
+    state: &WebuiState,
+    plugin: &RegistryPlugin,
+    requested: Option<&str>,
+) -> Result<RegistryVersion, String> {
+    let Some(wanted) = requested.filter(|version| !version.is_empty()) else {
+        return plugin
+            .versions
+            .first()
+            .cloned()
+            .ok_or_else(|| format!("插件 {} 没有可用版本", plugin.repo));
     };
+    if let Some(version) = plugin
+        .versions
+        .iter()
+        .find(|version| version.version == wanted)
+    {
+        return Ok(version.clone());
+    }
+    // 缓存可能还没预热（刚重启、或没打开过"测试版"开关）：按需拉一次 release 列表。
+    // fetch_beta_releases 自带 TTL + ETag，命中缓存时不发请求。
+    if let Ok(releases) = fetch_beta_releases(&state.beta_cache, &plugin.repo).await
+        && let Some(beta) = releases
+            .iter()
+            .map(convert_to_beta_version)
+            .find(|beta| beta.version == wanted)
+    {
+        return Ok(RegistryVersion {
+            version: beta.version,
+            tag: beta.tag,
+            sdk_version: beta.sdk_version,
+            assets: beta.assets,
+        });
+    }
+    Err(format!("插件 {} 没有版本 {wanted}", plugin.repo))
+}
 
-    let plugin = match registry.plugins.get(&name) {
-        Some(p) => p,
-        None => return json_err(StatusCode::NOT_FOUND, &format!("插件 {name} 不在注册表中")),
-    };
-
-    // 查找指定版本，或使用最新版本
-    // 如果在注册表中找不到，尝试从测试版缓存中查找
-    let version_entry;
-    let version_entry_ref = if let Some(ref ver) = q.version {
-        // 先在注册表稳定版中查找
-        match plugin.versions.iter().find(|v| v.version == *ver) {
-            Some(v) => v,
-            None => {
-                // 稳定版中没有，尝试从测试版缓存中查找
-                let cache_read = state.beta_cache.read().await;
-                if let Some(entry) = cache_read.get(&plugin.repo) {
-                    let beta_version = entry
-                        .releases
-                        .iter()
-                        .map(convert_to_beta_version)
-                        .find(|bv| bv.version == *ver);
-                    if let Some(bv) = beta_version {
-                        // 找到测试版，创建临时 RegistryVersion
-                        version_entry = RegistryVersion {
-                            version: bv.version,
-                            tag: bv.tag,
-                            sdk_version: bv.sdk_version,
-                            assets: bv.assets,
-                        };
-                        &version_entry
-                    } else {
-                        return json_err(
-                            StatusCode::NOT_FOUND,
-                            &format!("插件 {name} 没有版本 {ver}"),
-                        );
-                    }
-                } else {
-                    return json_err(
-                        StatusCode::NOT_FOUND,
-                        &format!("插件 {name} 没有版本 {ver}"),
-                    );
-                }
-            }
-        }
-    } else {
-        match plugin.versions.first() {
-            Some(v) => v,
-            None => return json_err(StatusCode::NOT_FOUND, &format!("插件 {name} 没有可用版本")),
-        }
-    };
-
-    // 确定平台和资源文件名
+/// 下载指定版本并落盘，返回落盘路径。
+///
+/// 只负责"文件到磁盘"这一段：禁用正在运行的实例、加载新文件仍由调用方决定
+/// （安装是加载，更新是"先禁用再加载"）。
+async fn download_plugin_version(
+    state: &WebuiState,
+    name: &str,
+    repo: &str,
+    version: &RegistryVersion,
+) -> Result<PathBuf, String> {
     let platform_key = detect_platform();
-    let asset_name = match version_entry_ref.assets.get(&platform_key) {
-        Some(a) => a.clone(),
-        None => {
-            return json_err(
-                StatusCode::BAD_REQUEST,
-                &format!(
-                    "插件 {name} v{} 不支持当前平台 {platform_key}",
-                    version_entry_ref.version
-                ),
-            );
-        }
+    let Some(asset_name) = version.assets.get(&platform_key) else {
+        return Err(format!(
+            "插件 {name} v{} 不支持当前平台 {platform_key}",
+            version.version
+        ));
     };
 
-    // 构建下载 URL（使用缓存的可用镜像）
-    let primary_url = format!(
-        "https://github.com/{}/releases/download/{}/{}",
-        plugin.repo, version_entry_ref.tag, asset_name
-    );
+    let dir = PathBuf::from(&state.plugin_dir);
+    if let Err(error) = fs::create_dir_all(&dir) {
+        return Err(format!("创建目录失败: {error}"));
+    }
 
-    // 获取可用镜像列表（优先用户选择，否则按延迟排序）
+    let primary_url = format!(
+        "https://github.com/{repo}/releases/download/{}/{}",
+        version.tag, asset_name
+    );
     let available_mirrors =
         get_available_mirrors(&state.mirror_cache, &state.user_selected_mirror, "release").await;
     let download_urls = build_mirrored_urls(
         &primary_url,
         &available_mirrors
             .iter()
-            .map(|s| s.as_str())
+            .map(|mirror| mirror.as_str())
             .collect::<Vec<_>>(),
     );
 
-    info!("正在下载插件: {} v{}", name, version_entry_ref.version);
-
-    // 发送下载开始进度
     let _ = state.progress_tx.send(DownloadProgress {
-        plugin_name: name.clone(),
+        plugin_name: name.to_string(),
         status: "downloading".to_string(),
-        message: format!("正在下载 {} v{}...", name, version_entry_ref.version),
+        message: format!("正在下载 {name} v{}...", version.version),
         progress: Some(0.0),
     });
 
-    // 带镜像 fallback 下载文件
     let (bytes, _used_url) =
-        match download_with_fallback(&download_urls, &state.progress_tx, &name).await {
-            Ok((b, url)) => (b, url),
-            Err(e) => {
+        match download_with_fallback(&download_urls, &state.progress_tx, name).await {
+            Ok(downloaded) => downloaded,
+            Err(error) => {
                 let _ = state.progress_tx.send(DownloadProgress {
-                    plugin_name: name.clone(),
+                    plugin_name: name.to_string(),
                     status: "error".to_string(),
-                    message: format!("下载失败: {e}"),
+                    message: format!("下载失败: {error}"),
                     progress: None,
                 });
-                return json_err(StatusCode::BAD_GATEWAY, &format!("下载失败: {e}"));
+                return Err(format!("下载失败: {error}"));
             }
         };
 
-    // 发送下载完成进度
-    let _ = state.progress_tx.send(DownloadProgress {
-        plugin_name: name.clone(),
-        status: "downloading".to_string(),
-        message: "正在保存文件...".to_string(),
-        progress: Some(0.9),
-    });
-
-    // 保存到插件目录
-    let dir = PathBuf::from(&state.plugin_dir);
-    if !dir.exists()
-        && let Err(e) = fs::create_dir_all(&dir)
-    {
-        return json_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("创建目录失败: {e}"),
-        );
+    let target = dir.join(asset_name);
+    if let Err(error) = fs::write(&target, &bytes) {
+        return Err(format!("保存文件失败: {error}"));
     }
+    save_installed_version(&state.plugin_dir, name, &version.version);
+    Ok(target)
+}
 
-    let target = dir.join(&asset_name);
-    if let Err(e) = fs::write(&target, &bytes) {
-        return json_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("保存文件失败: {e}"),
-        );
-    }
+/// 从注册表安装指定版本（`?version=` 留空 = 最新稳定版）
+async fn api_plugin_install(
+    State(state): State<Arc<WebuiState>>,
+    Path(name): Path<String>,
+    Query(q): Query<InstallQuery>,
+) -> impl IntoResponse {
+    let available_mirrors =
+        get_available_mirrors(&state.mirror_cache, &state.user_selected_mirror, "raw").await;
+    let registry = match fetch_registry_with_mirrors(&available_mirrors).await {
+        Ok(registry) => registry,
+        Err(error) => {
+            return json_err(StatusCode::BAD_GATEWAY, &format!("获取注册表失败: {error}"));
+        }
+    };
+    let Some(plugin) = registry.plugins.get(&name) else {
+        return json_err(StatusCode::NOT_FOUND, &format!("插件 {name} 不在注册表中"));
+    };
 
-    info!(
-        "插件安装成功: {} v{} -> {}",
-        name,
-        version_entry_ref.version,
-        target.display()
-    );
-
-    // 保存版本信息
-    save_installed_version(&state.plugin_dir, &name, &version_entry_ref.version);
+    let version = match resolve_plugin_version(&state, plugin, q.version.as_deref()).await {
+        Ok(version) => version,
+        Err(error) => return json_err(StatusCode::NOT_FOUND, &error),
+    };
+    let target = match download_plugin_version(&state, &name, &plugin.repo, &version).await {
+        Ok(target) => target,
+        Err(error) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &error),
+    };
 
     // 自动加载插件（无需重启）
-    let config = crate::config::LNConfig::load();
-    let config_entries = config
-        .as_ref()
-        .map(|c| c.plugins.plugins.clone())
+    let config_entries = crate::config::LNConfig::load()
+        .map(|config| config.plugins.plugins)
         .unwrap_or_default();
     match crate::plugin::enable_plugin(&name, &target, &config_entries).await {
-        Ok(msg) => {
-            info!("插件 {} 已自动加载: {}", name, msg);
+        Ok(message) => {
+            info!("插件 {name} 已自动加载: {message}");
+            let text = format!("插件 {name} v{} 安装成功并已加载", version.version);
             let _ = state.progress_tx.send(DownloadProgress {
                 plugin_name: name.clone(),
                 status: "success".to_string(),
-                message: format!(
-                    "插件 {} v{} 安装成功并已加载",
-                    name, version_entry_ref.version
-                ),
+                message: text.clone(),
                 progress: Some(1.0),
             });
-            json_ok(&format!(
-                "插件 {} v{} 安装成功并已加载",
-                name, version_entry_ref.version
-            ))
+            json_ok(&text)
         }
-        Err(e) => {
-            warn!("插件 {} 安装成功但自动加载失败: {}", name, e);
+        Err(error) => {
+            warn!("插件 {name} 安装成功但自动加载失败: {error}");
+            let text = format!(
+                "插件 {name} v{} 安装成功，但自动加载失败: {error}",
+                version.version
+            );
             let _ = state.progress_tx.send(DownloadProgress {
                 plugin_name: name.clone(),
                 status: "success".to_string(),
-                message: format!(
-                    "插件 {} v{} 安装成功，但自动加载失败: {}",
-                    name, version_entry_ref.version, e
-                ),
+                message: text.clone(),
                 progress: Some(1.0),
             });
-            json_ok(&format!(
-                "插件 {} v{} 安装成功，但自动加载失败: {}",
-                name, version_entry_ref.version, e
-            ))
+            json_ok(&text)
         }
     }
 }
@@ -1346,194 +1315,119 @@ async fn api_plugin_reload(Path(name): Path<String>) -> impl IntoResponse {
     }
 }
 
-/// 更新插件（检查新版本 → 禁用 → 下载 → 替换 → 启用）
+/// 更新插件到指定版本（`?version=` 留空 = 最新稳定版；可指定任意测试版）
+///
+/// 已安装插件换版本的唯一写路径：先禁用正在运行的实例（释放 .so/.dll 映射），
+/// 再删旧文件、下载、落盘，最后按原状态重新加载。直接覆盖正在加载的库文件
+/// 是不安全的，这正是"换测试版只能卸载重装"的由来。
 async fn api_plugin_update(
     State(state): State<Arc<WebuiState>>,
     Path(name): Path<String>,
+    Query(q): Query<InstallQuery>,
 ) -> impl IntoResponse {
     let dir = PathBuf::from(&state.plugin_dir);
-
-    // 1. 检查插件是否已安装
     let enabled_path = find_enabled_file(&dir, &name);
     let disabled_path = find_disabled_file(&dir, &name);
-
     if enabled_path.is_none() && disabled_path.is_none() {
         return json_err(StatusCode::NOT_FOUND, &format!("插件 {name} 未安装"));
     }
-
     let was_enabled = enabled_path.is_some();
-    let current_file = enabled_path.or(disabled_path).unwrap();
 
-    // 2. 获取注册表
     let available_mirrors =
         get_available_mirrors(&state.mirror_cache, &state.user_selected_mirror, "raw").await;
     let registry = match fetch_registry_with_mirrors(&available_mirrors).await {
-        Ok(r) => r,
-        Err(e) => return json_err(StatusCode::BAD_GATEWAY, &format!("获取注册表失败: {e}")),
-    };
-
-    let plugin = match registry.plugins.get(&name) {
-        Some(p) => p,
-        None => return json_err(StatusCode::NOT_FOUND, &format!("插件 {name} 不在注册表中")),
-    };
-
-    // 3. 获取最新版本
-    let latest_version = match plugin.versions.first() {
-        Some(v) => v,
-        None => return json_err(StatusCode::NOT_FOUND, &format!("插件 {name} 没有可用版本")),
-    };
-
-    // 4. 确定平台和资源文件名
-    let platform_key = detect_platform();
-    let asset_name = match latest_version.assets.get(&platform_key) {
-        Some(a) => a.clone(),
-        None => {
-            return json_err(
-                StatusCode::BAD_REQUEST,
-                &format!(
-                    "插件 {name} v{} 不支持当前平台 {platform_key}",
-                    latest_version.version
-                ),
-            );
+        Ok(registry) => registry,
+        Err(error) => {
+            return json_err(StatusCode::BAD_GATEWAY, &format!("获取注册表失败: {error}"));
         }
     };
+    let Some(plugin) = registry.plugins.get(&name) else {
+        return json_err(StatusCode::NOT_FOUND, &format!("插件 {name} 不在注册表中"));
+    };
+    let version = match resolve_plugin_version(&state, plugin, q.version.as_deref()).await {
+        Ok(version) => version,
+        Err(error) => return json_err(StatusCode::NOT_FOUND, &error),
+    };
 
-    // 检查是否已是最新版本（通过文件名判断）
-    let current_file_name = current_file
-        .file_name()
-        .unwrap()
-        .to_string_lossy()
-        .to_string();
-    if current_file_name == asset_name || current_file_name == format!("{asset_name}.disabled") {
+    // 版本记录比文件名可靠：文件名里没有版本号
+    let installed_version = load_installed_versions(&state.plugin_dir).get(&name).cloned();
+    if installed_version.as_deref() == Some(version.version.as_str()) {
         return json_ok(&format!(
-            "插件 {name} 已是最新版本 v{}",
-            latest_version.version
+            "插件 {name} 已经是 v{}，无需更新",
+            version.version
         ));
     }
 
-    info!("正在更新插件: {} -> v{}", name, latest_version.version);
+    info!("正在更新插件: {name} -> v{}", version.version);
 
-    // 5. 如果插件是启用状态，先禁用（强制等待线程退出，确保DLL解锁）
+    // 启用中的插件先禁用（强制等待线程退出，确保 DLL 解锁）
     if was_enabled {
         let mut manager = crate::plugin::GLOBAL_PLUGIN_MANAGER.lock().await;
         match manager.disable_plugin(&name, true).await {
-            Ok(msg) => info!("{}", msg),
-            Err(e) => {
-                if !e.contains("已经是禁用状态") {
+            Ok(message) => info!("{message}"),
+            Err(error) => {
+                if !error.contains("已经是禁用状态") {
                     return json_err(
                         StatusCode::INTERNAL_SERVER_ERROR,
-                        &format!("禁用插件失败: {e}"),
+                        &format!("禁用插件失败: {error}"),
                     );
                 }
             }
         }
     }
 
-    // 6. 删除旧文件
-    if let Err(e) = fs::remove_file(&current_file) {
-        warn!("删除旧插件文件失败: {}", e);
+    // 删掉旧文件（启用态是原名，禁用态是 .disabled，两处都清）
+    for path in [enabled_path, disabled_path].into_iter().flatten() {
+        if path.exists()
+            && let Err(error) = fs::remove_file(&path)
+        {
+            warn!("删除旧插件文件失败 {}: {error}", path.display());
+        }
     }
 
-    // 7. 下载新版本
-    let primary_url = format!(
-        "https://github.com/{}/releases/download/{}/{}",
-        plugin.repo, latest_version.tag, asset_name
-    );
-
-    let available_mirrors =
-        get_available_mirrors(&state.mirror_cache, &state.user_selected_mirror, "release").await;
-    let download_urls = build_mirrored_urls(
-        &primary_url,
-        &available_mirrors
-            .iter()
-            .map(|s| s.as_str())
-            .collect::<Vec<_>>(),
-    );
-
-    let _ = state.progress_tx.send(DownloadProgress {
-        plugin_name: name.clone(),
-        status: "downloading".to_string(),
-        message: format!("正在下载 {} v{}...", name, latest_version.version),
-        progress: Some(0.0),
-    });
-
-    let (bytes, _) = match download_with_fallback(&download_urls, &state.progress_tx, &name).await {
-        Ok((b, url)) => (b, url),
-        Err(e) => {
-            let _ = state.progress_tx.send(DownloadProgress {
-                plugin_name: name.clone(),
-                status: "error".to_string(),
-                message: format!("下载失败: {e}"),
-                progress: None,
-            });
-            return json_err(StatusCode::BAD_GATEWAY, &format!("下载失败: {e}"));
-        }
+    let target = match download_plugin_version(&state, &name, &plugin.repo, &version).await {
+        Ok(target) => target,
+        Err(error) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &error),
     };
+    info!("插件更新成功: {name} v{}", version.version);
 
-    // 8. 保存新文件
-    let target = dir.join(&asset_name);
-    if let Err(e) = fs::write(&target, &bytes) {
-        return json_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("保存文件失败: {e}"),
+    if !was_enabled {
+        let text = format!(
+            "插件 {name} v{} 更新成功（插件处于禁用状态，未加载）",
+            version.version
         );
-    }
-
-    info!("插件更新成功: {} v{}", name, latest_version.version);
-
-    // 保存版本信息
-    save_installed_version(&state.plugin_dir, &name, &latest_version.version);
-
-    // 9. 如果之前是启用状态，重新启用
-    if was_enabled {
-        let config = crate::config::LNConfig::load();
-        let config_entries = config
-            .as_ref()
-            .map(|c| c.plugins.plugins.clone())
-            .unwrap_or_default();
-        match crate::plugin::enable_plugin(&name, &target, &config_entries).await {
-            Ok(msg) => {
-                info!("插件 {} 已重新加载: {}", name, msg);
-                let _ = state.progress_tx.send(DownloadProgress {
-                    plugin_name: name.clone(),
-                    status: "success".to_string(),
-                    message: format!("插件 {} v{} 更新成功并已加载", name, latest_version.version),
-                    progress: Some(1.0),
-                });
-                json_ok(&format!(
-                    "插件 {} v{} 更新成功并已加载",
-                    name, latest_version.version
-                ))
-            }
-            Err(e) => {
-                warn!("插件 {} 更新成功但重新加载失败: {}", name, e);
-                let _ = state.progress_tx.send(DownloadProgress {
-                    plugin_name: name.clone(),
-                    status: "success".to_string(),
-                    message: format!(
-                        "插件 {} v{} 更新成功，但重新加载失败: {}",
-                        name, latest_version.version, e
-                    ),
-                    progress: Some(1.0),
-                });
-                json_ok(&format!(
-                    "插件 {} v{} 更新成功，但重新加载失败: {}",
-                    name, latest_version.version, e
-                ))
-            }
-        }
-    } else {
         let _ = state.progress_tx.send(DownloadProgress {
             plugin_name: name.clone(),
             status: "success".to_string(),
-            message: format!("插件 {} v{} 更新成功", name, latest_version.version),
+            message: text.clone(),
             progress: Some(1.0),
         });
-        json_ok(&format!(
-            "插件 {} v{} 更新成功",
-            name, latest_version.version
-        ))
+        return json_ok(&text);
     }
+
+    let config_entries = crate::config::LNConfig::load()
+        .map(|config| config.plugins.plugins)
+        .unwrap_or_default();
+    let text = match crate::plugin::enable_plugin(&name, &target, &config_entries).await {
+        Ok(message) => {
+            info!("插件 {name} 已重新加载: {message}");
+            format!("插件 {name} v{} 更新成功并已加载", version.version)
+        }
+        Err(error) => {
+            warn!("插件 {name} 更新成功但重新加载失败: {error}");
+            format!(
+                "插件 {name} v{} 更新成功，但重新加载失败: {error}",
+                version.version
+            )
+        }
+    };
+    let _ = state.progress_tx.send(DownloadProgress {
+        plugin_name: name.clone(),
+        status: "success".to_string(),
+        message: text.clone(),
+        progress: Some(1.0),
+    });
+    json_ok(&text)
 }
 
 /// 设置插件优先级
@@ -1760,20 +1654,9 @@ async fn api_plugin_delete(
 // ========== 日志 API ==========
 
 async fn api_logs(Query(q): Query<LogQuery>) -> impl IntoResponse {
-    let all = logger::get_logs();
-    let total = all.len();
-    let after = q.after.unwrap_or(0);
-
-    let lines = if after < total {
-        all[after..].to_vec()
-    } else {
-        Vec::new()
-    };
-
-    Json(LogResponse { lines, total })
+    let (entries, last_seq) = logger::snapshot(q.after);
+    Json(LogResponse { entries, last_seq })
 }
-
-// ========== 配置 API ==========
 
 /// 获取当前配置（JSON 格式）
 async fn api_config_get() -> impl IntoResponse {

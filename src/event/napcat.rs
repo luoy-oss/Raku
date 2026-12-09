@@ -22,7 +22,9 @@ impl Serialize for MetaEventType {
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct Status {
+    #[serde(default)]
     pub good: bool,
+    #[serde(default)]
     pub online: bool,
 }
 
@@ -54,7 +56,7 @@ impl MetaEvent {
             self_id: data.get("self_id").and_then(|v| v.as_u64()).unwrap_or(0),
             status: data
                 .get("status")
-                .map(|v| serde_json::from_value(v.clone()).unwrap()),
+                .and_then(|v| serde_json::from_value(v.clone()).ok()),
             time: data.get("time").and_then(|v| v.as_u64()).unwrap_or(0),
         }
     }

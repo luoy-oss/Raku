@@ -13,7 +13,7 @@ pub mod plugin;
 pub mod sub_type;
 pub mod webui;
 
-use config::LNConfig;
+use config::{EventSource, LNConfig};
 use error::Result;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -70,7 +70,7 @@ impl LNContext {
             connection::Receiver::new(&config.napcat.ws_client_host, config.napcat.ws_client_port);
 
         // 尝试连接 Napcat API，失败时不中断程序
-        let tx = match connection::Sender::connect(
+        let (tx, initial_events) = match connection::Sender::connect_with_events(
             &config.napcat.ws_server_host,
             config.napcat.ws_server_port,
             config.napcat.timeout_seconds,
@@ -78,54 +78,60 @@ impl LNContext {
         )
         .await
         {
-            Ok(sender) => {
+            Ok((sender, events)) => {
                 info!("✓ Napcat API 连接成功");
-                Some(sender)
+                (Some(sender), Some(events))
             }
             Err(e) => {
                 warn!("⚠ Napcat API 连接失败: {}", e);
                 warn!("WebUI 将继续运行，但插件功能可能不可用");
-                None
+                (None, None)
             }
         };
 
-        // 初始化插件系统（含 bus 总线初始化、插件加载、接收器启动）
-        let _ = Plugin::initialize(&config.plugins.plugin_dir, &config.plugins.plugins).await;
-
-        // 初始化 bus 消息发送器（如果有连接）
+        // 先准备 Sender，再加载插件；插件启动时即可查询 API。
         if let Some(ref sender) = tx {
             Plugin::sender::init_sender(sender.clone()).await;
         }
+        Plugin::initialize(&config.plugins.plugin_dir, &config.plugins.plugins)
+            .await
+            .map_err(|error| error::LNErr::Config(format!("插件初始化失败: {error}")))?;
 
-        // 启动后台重试任务（如果初始连接失败）
-        let retry_task = if tx.is_none() {
-            let ws_host = config.napcat.ws_server_host.clone();
-            let ws_port = config.napcat.ws_server_port;
-            let timeout = config.napcat.timeout_seconds;
-            let token = config.napcat.token.clone();
-
-            Some(tokio::spawn(async move {
-                info!("启动 WebSocket 后台重试任务...");
-                loop {
-                    tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
-
-                    info!("尝试重新连接 Napcat API...");
-                    match connection::Sender::connect(&ws_host, ws_port, timeout, &token).await {
-                        Ok(sender) => {
-                            info!("✓ Napcat API 重新连接成功");
-                            // 初始化 bus 消息发送器
-                            Plugin::sender::init_sender(sender).await;
-                            break;
-                        }
-                        Err(e) => {
-                            warn!("Napcat API 重试失败: {}", e);
+        // 始终监督连接：首次失败、运行中断线都会重连。
+        let napcat = config.napcat.clone();
+        let initial_sender = tx.clone();
+        let retry_task = Some(tokio::spawn(async move {
+            let mut session = initial_sender.zip(initial_events);
+            loop {
+                if let Some((sender, mut events)) = session.take() {
+                    while let Some(event) = events.recv().await {
+                        if napcat.event_source == EventSource::Forward {
+                            if let Err(error) = handler::core::handle(event) {
+                                warn!(%error, "处理正向 WS 事件失败");
+                            }
                         }
                     }
+                    Plugin::sender::clear_sender().await;
+                    sender.close().await;
                 }
-            }))
-        } else {
-            None
-        };
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                match connection::Sender::connect_with_events(
+                    &napcat.ws_server_host,
+                    napcat.ws_server_port,
+                    napcat.timeout_seconds,
+                    &napcat.token,
+                )
+                .await
+                {
+                    Ok((sender, events)) => {
+                        Plugin::sender::init_sender(sender.clone()).await;
+                        info!("NapCat API 重连成功");
+                        session = Some((sender, events));
+                    }
+                    Err(error) => warn!(%error, "NapCat API 重连失败"),
+                }
+            }
+        }));
 
         info!("应用初始化完成");
 
@@ -142,12 +148,14 @@ impl LNContext {
     pub async fn run(&mut self) -> Result<()> {
         info!("启动 Napcat Bridge...");
 
-        let rx = self.rx.clone();
-        self.receiver_task = Some(tokio::spawn(async move {
-            if let Err(e) = rx.start().await {
-                tracing::error!("接收器启动失败: {}", e);
-            }
-        }));
+        if self.config.napcat.event_source == EventSource::Reverse {
+            let rx = self.rx.clone();
+            self.receiver_task = Some(tokio::spawn(async move {
+                if let Err(error) = rx.start().await {
+                    tracing::error!(%error, "反向 WS 接收器启动失败");
+                }
+            }));
+        }
 
         tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
 
@@ -210,6 +218,9 @@ impl LNContext {
 
         plugin::update_dispatch_list(Vec::new());
         plugin::sender::clear_sender().await;
+        if let Some(sender) = self.tx.take() {
+            sender.close().await;
+        }
 
         info!("资源释放完成");
     }
