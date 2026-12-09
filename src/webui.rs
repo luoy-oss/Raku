@@ -1062,10 +1062,10 @@ async fn resolve_plugin_version(
     {
         return Ok(version.clone());
     }
-    let cache = state.beta_cache.read().await;
-    if let Some(entry) = cache.get(&plugin.repo)
-        && let Some(beta) = entry
-            .releases
+    // 缓存可能还没预热（刚重启、或没打开过"测试版"开关）：按需拉一次 release 列表。
+    // fetch_beta_releases 自带 TTL + ETag，命中缓存时不发请求。
+    if let Ok(releases) = fetch_beta_releases(&state.beta_cache, &plugin.repo).await
+        && let Some(beta) = releases
             .iter()
             .map(convert_to_beta_version)
             .find(|beta| beta.version == wanted)
