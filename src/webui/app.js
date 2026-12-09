@@ -6,7 +6,8 @@
   'use strict';
 
   // ── 状态 ───────────────────────────────
-  let logOffset = 0;
+  let logSeq = 0;
+  let logEntries = [];
   let autoScroll = true;
   let storeData = [];
   let activeTag = 'all';
@@ -390,16 +391,18 @@
       const totalVersions = versions.length + betaVersions.length;
       const hasMultipleVersions = totalVersions > 1;
 
-      // 版本选择下拉框（支持稳定版和测试版分组）
+      // 版本选择下拉框（稳定版 + 测试版分组）
+      // 已安装的插件同样要能选：换测试版不再是"卸载 → 重装"
       let versionSelect = '';
-      if (hasMultipleVersions && !installed) {
+      if (hasMultipleVersions) {
+        const mark = v => (v.version === p.installed_version ? ' · 当前' : '');
         let options = '';
 
         // 稳定版分组
         if (versions.length > 0) {
           options += '<optgroup label="稳定版">';
           options += versions.map(v =>
-            `<option value="${esc(v.version)}">v${esc(v.version)} (SDK ${esc(v.sdk_version || '?')})</option>`
+            `<option value="${esc(v.version)}">v${esc(v.version)} (SDK ${esc(v.sdk_version || '?')})${mark(v)}</option>`
           ).join('');
           options += '</optgroup>';
         }
@@ -408,7 +411,7 @@
         if (showBeta && betaVersions.length > 0) {
           options += '<optgroup label="测试版">';
           options += betaVersions.map(v =>
-            `<option value="${esc(v.version)}">${channelIcon(v.channel)} v${esc(v.version)} (${esc(v.channel)})</option>`
+            `<option value="${esc(v.version)}">${channelIcon(v.channel)} v${esc(v.version)} (${esc(v.channel)})${mark(v)}</option>`
           ).join('');
           options += '</optgroup>';
         }
@@ -419,7 +422,10 @@
       // 根据状态显示不同按钮
       let actionBtn = '';
       if (installed) {
-        if (hasUpdate) {
+        if (versionSelect) {
+          // 已安装 + 有多个版本：可以切到任意（测试）版本
+          actionBtn = `${versionSelect}<button class="btn btn-sm btn-update" onclick="updatePlugin('${esc(p.name)}')">${hasUpdate ? '更新' : '切换版本'}</button>`;
+        } else if (hasUpdate) {
           actionBtn = `<button class="btn btn-sm btn-update" onclick="updatePlugin('${esc(p.name)}')">更新</button>`;
         } else {
           actionBtn = '<span class="badge badge-on">已安装</span>';
@@ -583,7 +589,12 @@
   };
 
   window.updatePlugin = async function (name) {
-    const ok = await showConfirm('更新插件', `确定要更新插件 ${name} 到最新版本吗？`);
+    const select = document.getElementById('ver-' + name);
+    const version = select ? select.value : '';
+    const isBeta = /alpha|beta|rc|dev/.test(version);
+    const target = version ? 'v' + version : '最新稳定版';
+    const warning = isBeta ? '\n\n⚠️ 这是测试版，可能不稳定。' : '';
+    const ok = await showConfirm('更新插件', `确定要把插件 ${name} 更新到 ${target} 吗？${warning}`);
     if (!ok) return;
 
     try {
@@ -594,7 +605,9 @@
       // 显示下载进度面板
       showDownloadProgress(name);
 
-      const resp = await fetch(apiUrl(`/api/plugins/${encodeURIComponent(name)}/update`), { method: 'POST' });
+      let url = `/api/plugins/${encodeURIComponent(name)}/update`;
+      if (version) url += `?version=${encodeURIComponent(version)}`;
+      const resp = await fetch(apiUrl(url), { method: 'POST' });
       const data = await resp.json();
       showToast(data.message, data.ok);
 
@@ -856,48 +869,75 @@
   }
 
   // ── 日志 ───────────────────────────────
-  function initLogs() {
-    const checkbox = document.getElementById('log-auto-scroll');
-    checkbox.addEventListener('change', () => { autoScroll = checkbox.checked; });
-    document.getElementById('log-refresh-btn').addEventListener('click', () => {
-      logOffset = 0;
-      document.getElementById('log-box').innerHTML = '';
-      refreshLogs();
-    });
+  // 服务端按 seq 增量下发；本地留一份，筛选时不用重新请求。
+  const LOG_LEVEL_RANK = { TRACE: 0, DEBUG: 1, INFO: 2, WARN: 3, ERROR: 4 };
+  const LOG_MAX_ENTRIES = 1000;
+
+  function logLevelOf(text) {
+    const match = text.match(/\s(TRACE|DEBUG|INFO|WARN|ERROR)\s/);
+    return match ? match[1] : 'INFO';
+  }
+
+  function renderLogs() {
+    const box = document.getElementById('log-box');
+    const minRank = LOG_LEVEL_RANK[document.getElementById('log-level-filter').value] ?? 0;
+    const keyword = document.getElementById('log-keyword').value.trim().toLowerCase();
+    const fragment = document.createDocumentFragment();
+    let shown = 0;
+    for (const entry of logEntries) {
+      const level = logLevelOf(entry.text);
+      if ((LOG_LEVEL_RANK[level] ?? 0) < minRank) continue;
+      if (keyword && !entry.text.toLowerCase().includes(keyword)) continue;
+      const div = document.createElement('div');
+      div.className = 'log-line log-' + level;
+      div.textContent = entry.text;
+      fragment.appendChild(div);
+      shown += 1;
+    }
+    box.replaceChildren(fragment);
+    document.getElementById('log-count').textContent = shown + ' / ' + logEntries.length + ' 行';
+    if (autoScroll) box.scrollTop = box.scrollHeight;
   }
 
   async function refreshLogs() {
     try {
-      const resp = await fetch(apiUrl(`/api/logs?after=${logOffset}`));
+      const resp = await fetch(apiUrl(`/api/logs?after=${logSeq}`));
       const data = await resp.json();
-
-      if (data.lines.length === 0) return;
-
-      const box = document.getElementById('log-box');
-      data.lines.forEach(line => {
-        const div = document.createElement('div');
-        div.className = 'log-line';
-
-        // 根据日志级别着色
-        if (line.includes('ERROR')) div.classList.add('log-ERROR');
-        else if (line.includes('WARN')) div.classList.add('log-WARN');
-        else if (line.includes('INFO')) div.classList.add('log-INFO');
-        else if (line.includes('DEBUG')) div.classList.add('log-DEBUG');
-        else if (line.includes('TRACE')) div.classList.add('log-TRACE');
-
-        div.textContent = line;
-        box.appendChild(div);
-      });
-
-      logOffset = data.total;
-      document.getElementById('log-count').textContent = logOffset + ' 行';
-
-      if (autoScroll) {
-        box.scrollTop = box.scrollHeight;
+      if (!data.entries || data.entries.length === 0) return;
+      logEntries.push(...data.entries);
+      if (logEntries.length > LOG_MAX_ENTRIES) {
+        logEntries = logEntries.slice(logEntries.length - LOG_MAX_ENTRIES);
       }
+      logSeq = data.last_seq ?? logSeq;
+      renderLogs();
     } catch (e) {
       console.error('获取日志失败:', e);
     }
+  }
+
+  function initLogs() {
+    const checkbox = document.getElementById('log-auto-scroll');
+    checkbox.addEventListener('change', () => { autoScroll = checkbox.checked; });
+    document.getElementById('log-level-filter').addEventListener('change', renderLogs);
+    document.getElementById('log-keyword').addEventListener('input', renderLogs);
+    document.getElementById('log-refresh-btn').addEventListener('click', () => {
+      logEntries = [];
+      logSeq = 0;
+      refreshLogs();
+    });
+    document.getElementById('log-clear-btn').addEventListener('click', () => {
+      logEntries = [];
+      renderLogs();
+    });
+    document.getElementById('log-copy-btn').addEventListener('click', async () => {
+      const text = logEntries.map(entry => entry.text).join('\n');
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast('已复制 ' + logEntries.length + ' 行日志', true);
+      } catch (e) {
+        showToast('复制失败: ' + e.message, false);
+      }
+    });
   }
 
   // 定时拉取日志

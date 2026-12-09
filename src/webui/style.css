@@ -838,6 +838,16 @@ body {
   font-weight: 500;
 }
 
+.log-controls .log-filter {
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(155, 140, 232, 0.25);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+  font-size: 0.95em;
+  font-family: inherit;
+}
+
 .log-box {
   background: #1a1625;
   border-radius: var(--radius-lg);
