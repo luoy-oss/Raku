@@ -66,9 +66,9 @@ token = ""
 
 | 字段 | 说明 |
 |---|---|
-| `enabled` | 要不要启用插件系统 |
+| `enabled` | 要不要启用插件系统；设为 `false` 时一个插件都不会加载 |
 | `plugin_dir` | 插件文件放哪 |
-| `auto_load` | 新插件放进去自动加载 |
+| `auto_load` | `true` 加载目录下所有插件；`false` 只加载 `[[plugins.plugins]]` 里列出的插件 |
 
 ### [[plugins.plugins]]
 

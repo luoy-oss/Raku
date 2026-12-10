@@ -1,0 +1,242 @@
+//! WebUI 单元测试。
+
+use super::*;
+use super::mirrors::*;
+use super::plugins::*;
+use super::registry::*;
+
+// ── build_mirrored_urls ──────────────────────────────────────
+
+#[test]
+fn test_build_mirrored_urls_registry() {
+    let urls = build_mirrored_urls(REGISTRY_URL, GITHUB_RAW_MIRRORS);
+    // 镜像优先（每个镜像 = 前缀 + 完整原始地址），原始直连在最后兜底
+    assert_eq!(urls.len(), 1 + GITHUB_RAW_MIRRORS.len());
+    for (mirror, url) in GITHUB_RAW_MIRRORS
+        .iter()
+        .zip(&urls[..GITHUB_RAW_MIRRORS.len()])
+    {
+        assert!(url.starts_with(mirror), "镜像前缀不符: {url}");
+        assert!(
+            url.ends_with(REGISTRY_URL),
+            "镜像 URL 应以原始地址结尾: {url}"
+        );
+    }
+    assert_eq!(urls[GITHUB_RAW_MIRRORS.len()], REGISTRY_URL);
+}
+
+#[test]
+fn test_build_mirrored_urls_release() {
+    let primary = "https://github.com/luo9-bot/plugin/releases/download/v1.0/plugin.dll";
+    let urls = build_mirrored_urls(primary, GITHUB_RELEASE_MIRRORS);
+    assert_eq!(urls.len(), 1 + GITHUB_RELEASE_MIRRORS.len());
+    for (mirror, url) in GITHUB_RELEASE_MIRRORS
+        .iter()
+        .zip(&urls[..GITHUB_RELEASE_MIRRORS.len()])
+    {
+        assert!(url.starts_with(mirror), "镜像前缀不符: {url}");
+        assert!(url.ends_with(primary), "镜像 URL 应以原始地址结尾: {url}");
+    }
+    assert_eq!(urls[GITHUB_RELEASE_MIRRORS.len()], primary);
+}
+
+#[test]
+fn test_build_mirrored_urls_empty_mirrors() {
+    let urls = build_mirrored_urls("https://example.com/file.json", &[]);
+    assert_eq!(urls.len(), 1);
+    assert_eq!(urls[0], "https://example.com/file.json");
+}
+
+// ── detect_platform ──────────────────────────────────────────
+
+#[test]
+fn test_detect_platform_format() {
+    let platform = detect_platform();
+    let parts: Vec<&str> = platform.split('-').collect();
+    assert_eq!(parts.len(), 2, "平台格式应为 os-arch");
+    assert!(
+        ["windows", "linux", "macos"].contains(&parts[0]),
+        "未知操作系统: {}",
+        parts[0]
+    );
+    assert!(
+        ["x86_64", "aarch64", "unknown"].contains(&parts[1]),
+        "未知架构: {}",
+        parts[1]
+    );
+}
+
+#[test]
+fn test_detect_platform_current() {
+    let platform = detect_platform();
+    if cfg!(target_os = "windows") {
+        assert!(platform.starts_with("windows"));
+    } else if cfg!(target_os = "linux") {
+        assert!(platform.starts_with("linux"));
+    } else {
+        assert!(platform.starts_with("macos"));
+    }
+}
+
+// ── extract_plugin_name ──────────────────────────────────────
+
+#[cfg(target_os = "windows")]
+#[test]
+fn test_extract_plugin_name_dll() {
+    assert_eq!(extract_plugin_name("plugin_doro.dll"), Some("plugin_doro"));
+    assert_eq!(extract_plugin_name("my_plugin.dll"), Some("my_plugin"));
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn test_extract_plugin_name_disabled_dll() {
+    assert_eq!(
+        extract_plugin_name("plugin_doro.dll.disabled"),
+        Some("plugin_doro")
+    );
+}
+
+#[cfg(not(target_os = "windows"))]
+#[test]
+fn test_extract_plugin_name_so() {
+    assert_eq!(
+        extract_plugin_name("libplugin_doro.so"),
+        Some("plugin_doro")
+    );
+    assert_eq!(extract_plugin_name("libmy_plugin.so"), Some("my_plugin"));
+    // 没有 lib 前缀的也支持
+    assert_eq!(extract_plugin_name("plugin_doro.so"), Some("plugin_doro"));
+}
+
+#[test]
+fn test_extract_plugin_name_unknown() {
+    assert_eq!(extract_plugin_name("readme.txt"), None);
+    assert_eq!(extract_plugin_name("config.toml"), None);
+}
+
+// ── Registry JSON 解析 ───────────────────────────────────────
+
+#[test]
+fn test_registry_parse_empty() {
+    let json = r#"{"plugins": {}}"#;
+    let registry: Registry = serde_json::from_str(json).unwrap();
+    assert!(registry.plugins.is_empty());
+}
+
+#[test]
+fn test_registry_parse_single_plugin() {
+    let json = r#"{
+        "plugins": {
+            "test_plugin": {
+                "description": "测试插件",
+                "repo": "luo9-bot/test-plugin",
+                "tags": ["工具"],
+                "versions": [
+                    {
+                        "version": "1.0.0",
+                        "tag": "v1.0.0",
+                        "sdk_version": "0.6.0",
+                        "assets": {
+                            "windows-x86_64": "test_plugin.dll",
+                            "linux-x86_64": "libtest_plugin.so"
+                        }
+                    }
+                ]
+            }
+        }
+    }"#;
+    let registry: Registry = serde_json::from_str(json).unwrap();
+    let plugin = registry.plugins.get("test_plugin").unwrap();
+    assert_eq!(plugin.description, "测试插件");
+    assert_eq!(plugin.repo, "luo9-bot/test-plugin");
+    assert_eq!(plugin.tags, vec!["工具"]);
+    assert_eq!(plugin.versions.len(), 1);
+    assert_eq!(plugin.versions[0].version, "1.0.0");
+    assert_eq!(plugin.versions[0].assets.len(), 2);
+}
+
+#[test]
+fn test_registry_parse_no_tags_no_versions() {
+    let json = r#"{
+        "plugins": {
+            "bare_plugin": {
+                "description": "裸插件",
+                "repo": "luo9-bot/bare-plugin"
+            }
+        }
+    }"#;
+    let registry: Registry = serde_json::from_str(json).unwrap();
+    let plugin = registry.plugins.get("bare_plugin").unwrap();
+    assert!(plugin.tags.is_empty());
+    assert!(plugin.versions.is_empty());
+}
+
+// ── URL 构建验证 ─────────────────────────────────────────────
+
+#[test]
+fn test_registry_url_is_valid() {
+    assert!(REGISTRY_URL.starts_with("https://"));
+    assert!(REGISTRY_URL.contains("raw.githubusercontent.com"));
+    assert!(REGISTRY_URL.ends_with(".json"));
+}
+
+#[test]
+fn test_mirror_urls_all_https() {
+    for mirror in GITHUB_RAW_MIRRORS {
+        assert!(
+            mirror.starts_with("https://"),
+            "镜像必须使用 HTTPS: {mirror}"
+        );
+        assert!(mirror.ends_with('/'), "镜像前缀必须以 / 结尾: {mirror}");
+    }
+    for mirror in GITHUB_RELEASE_MIRRORS {
+        assert!(
+            mirror.starts_with("https://"),
+            "镜像必须使用 HTTPS: {mirror}"
+        );
+        assert!(mirror.ends_with('/'), "镜像前缀必须以 / 结尾: {mirror}");
+    }
+}
+
+// ── fetch_with_fallback 集成测试 ─────────────────────────────
+
+#[tokio::test]
+async fn test_fetch_with_fallback_all_fail() {
+    let urls = vec![
+        "https://this-domain-does-not-exist-12345.com/fail".to_string(),
+        "https://this-also-does-not-exist-12345.com/fail".to_string(),
+    ];
+    let result = fetch_with_fallback(&urls).await;
+    assert!(result.is_err(), "所有 URL 都失败时应返回错误");
+}
+
+#[tokio::test]
+async fn test_fetch_with_fallback_success() {
+    // 使用 httpbin 的稳定公共端点
+    let urls = vec!["https://httpbin.org/get".to_string()];
+    let result = fetch_with_fallback(&urls).await;
+    assert!(result.is_ok(), "正常 URL 应成功: {:?}", result.err());
+    let body = result.unwrap();
+    assert!(body.contains("url"), "响应应包含 url 字段");
+}
+
+#[tokio::test]
+async fn test_fetch_with_fallback_first_fails_second_succeeds() {
+    let urls = vec![
+        "https://this-domain-does-not-exist-12345.com/fail".to_string(),
+        "https://httpbin.org/get".to_string(),
+    ];
+    let result = fetch_with_fallback(&urls).await;
+    assert!(
+        result.is_ok(),
+        "第一个失败后应 fallback 到第二个: {:?}",
+        result.err()
+    );
+}
+
+#[tokio::test]
+async fn test_fetch_with_fallback_empty_urls() {
+    let urls: Vec<String> = vec![];
+    let result = fetch_with_fallback(&urls).await;
+    assert!(result.is_err(), "空 URL 列表应返回错误");
+}

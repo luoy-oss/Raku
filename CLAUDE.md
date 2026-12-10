@@ -14,11 +14,7 @@ cargo run
 # Release 极致优化（LTO + 单 codegen unit）
 cargo build --release
 
-# Feature flags
-cargo build --features bot_debug          # 心跳/生命周期调试日志
-cargo build --features plugin_dispatch_debug  # 插件分发调试日志
-
-# 嵌入式运行时（按需启用，未启用不增加依赖）
+# 嵌入式运行时 feature flags（按需启用，未启用不增加依赖）
 cargo build --features python-plugin      # 嵌入 CPython (pyo3)
 cargo build --features java-plugin        # 嵌入 JVM (jni)
 cargo build --features quickjs-plugin     # 嵌入 QuickJS
@@ -165,8 +161,14 @@ src/
 │   ├── data.rs          # PluginData 枚举（Message | MetaEvent | Notice | Request）
 │   ├── sender.rs        # luo9_send 接收器，路由发送请求到 Sender
 │   └── task.rs          # luo9_task 接收器 + 6 字段 cron 调度器（支持 ? L W #）
-├── webui.rs             # WebUI：axum HTTP 服务，插件管理/日志查看/文件上传
 ├── webui/
+│   ├── mod.rs           # WebUI 入口：状态、路由表、鉴权中间件、静态资源
+│   ├── mirrors.rs       # 镜像健康检查、镜像选择、镜像 URL 拼装
+│   ├── registry.rs      # 注册表、GitHub Release、版本解析、下载安装
+│   ├── plugins.rs       # 插件扫描、启停/热重载、上传、删除、优先级与阻断
+│   ├── config_api.rs    # 配置读写与运行日志查询
+│   ├── system.rs        # 下载进度 SSE 与进程重启
+│   ├── tests.rs         # WebUI 单元测试
 │   ├── index.html       # WebUI 主页面
 │   ├── style.css        # 可爱风格样式（粉彩配色 + 动效）
 │   └── app.js           # 前端逻辑（标签切换/插件管理/日志查看）
@@ -215,6 +217,9 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 | `/api/plugins/{name}/enable` | POST | 启用已禁用的插件 | 是 |
 | `/api/plugins/{name}/disable` | POST | 禁用插件（运行时退出 + 文件重命名） | 是 |
 | `/api/plugins/{name}/reload` | POST | 热重载插件（禁用后重新启用） | 是 |
+| `/api/plugins/stats` | GET | 各插件运行时统计（次数与耗时） | 是 |
+| `/api/plugins/{name}/update` | POST | 更新插件到稳定版或指定测试版（`?version=`） | 是 |
+| `/api/plugins/{name}/beta-releases` | GET | 插件在 GitHub 上的预发布版本列表 | 是 |
 | `/api/plugins/{name}/priority` | PUT | 设置插件优先级（JSON body: `{priority: N}`） | 是 |
 | `/api/plugins/{name}/block` | PUT | 设置消息阻断开关（JSON body: `{block_enabled: bool}`） | 是 |
 | `/api/plugins/install/{name}` | POST | 从注册表下载安装插件 | 是 |
@@ -227,6 +232,9 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 | `/api/config/raw` | PUT | 更新原始 TOML 配置文本 | 是 |
 | `/api/download-progress` | GET | 下载进度 SSE 推送（Server-Sent Events） | 是 |
 | `/api/mirrors` | GET | 镜像健康状态（可用镜像列表、延迟） | 是 |
+| `/api/mirrors/select` | PUT | 手动指定镜像（空串恢复自动选择） | 是 |
+| `/api/restart` | POST | 请求进程重启 | 是 |
+| `/api/restart-progress` | GET | 重启进度 SSE 推送 | 是 |
 
 ### 插件商店镜像
 
@@ -250,13 +258,11 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 ## 技术债务
 
-1. **测试覆盖不足**：仅 webui 模块有 17 个单元测试，其余模块无测试（core 层有 47 个测试）
+1. **测试覆盖不均**：宿主侧 37 个单元测试，集中在 webui（18 个）、connection/sender（4 个）、message/napcat（5 个）等；handler 与 plugin/manager 仍无测试
 2. **错误处理不统一**：三种模式并存——`LNErr`/`Box<dyn Error>`/`String`，应统一为 `LNErr`
-3. **`anyhow` 未使用**：Cargo.toml 声明了依赖但代码中从未引用
-4. **`plugins` feature 未生效**：插件系统始终初始化，不受 feature gate 控制
-5. **硬编码配置路径**：`config/default.toml` 路径写死，且包含绝对路径（`plugin_dir`）
-6. **无优雅关闭**：bus 接收器循环无退出机制，无 shutdown signal
-7. **无 rustfmt/clippy 配置**：缺乏统一的代码风格约束
+3. **硬编码配置路径**：`config/default.toml` 路径写死，需要靠 `LUO9_CONFIG` 覆盖
+4. **无优雅关闭**：bus 接收器循环无退出机制，无 shutdown signal
+5. **无 rustfmt/clippy 配置**：缺乏统一的代码风格约束
 
 ## FFI 接口约定
 

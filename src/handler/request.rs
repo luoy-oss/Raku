@@ -2,7 +2,6 @@ use crate::error::Result;
 use crate::request::Request;
 use tracing::info;
 
-#[cfg(feature = "napcat")]
 pub fn handle_request(request: Request) -> Result<()> {
     info!("收到请求: {:?}", request);
 

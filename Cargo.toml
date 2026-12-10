@@ -6,17 +6,10 @@ authors = ["luoy-oss <2557657882@qq.com>"]
 description = "洛玖机器人"
 
 [features]
-bot_debug = []
-plugin_dispatch_debug = []
-napcat = []
-plugins = []  # 插件系统支持
-
 # 嵌入式运行时 feature flags（按需启用，未启用不增加依赖）
 python-plugin = ["dep:pyo3"]            # 嵌入 CPython (pyo3)
 java-plugin = ["dep:jni"]              # 嵌入 JVM (jni)
 quickjs-plugin = ["dep:rquickjs"]      # 嵌入 QuickJS (rquickjs)
-
-default = ["napcat"]
 
 [dependencies]
 luo9_sdk = "0.8.0-beta.4"
@@ -38,7 +31,6 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 # 错误处理
-anyhow = "1.0.102"
 thiserror = "2.0.18"
 chrono = "0.4.44"
 libloading = "0.9.0"

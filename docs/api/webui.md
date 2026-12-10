@@ -32,6 +32,25 @@
 ]
 ```
 
+### GET /api/plugins/stats
+
+获取各插件的运行时统计（消息/通知/元事件/请求次数与响应耗时）。
+
+```json
+[
+  {
+    "name": "example_plugin",
+    "active": true,
+    "message_count": 128,
+    "notice_count": 4,
+    "meta_event_count": 2,
+    "request_count": 0,
+    "avg_response_time_ms": 0.35,
+    "last_response_time_ms": 0.21
+  }
+]
+```
+
 ### POST /api/plugins/upload
 
 上传插件文件（`multipart/form-data`，字段名 `file`）。
@@ -51,6 +70,14 @@
 ### POST /api/plugins/{name}/reload
 
 热重载插件（禁用后重新启用）。
+
+### POST /api/plugins/{name}/update?version=xxx
+
+更新已安装插件；`version` 省略时更新到注册表中的最新稳定版，指定 `0.1.0-beta.N` 这类测试版时会按需拉取 release 列表。进度通过 `/api/download-progress` 推送。
+
+### GET /api/plugins/{name}/beta-releases
+
+获取指定插件在 GitHub 上的预发布版本列表（含 `tag`、`channel`、`assets`、`published_at`）。直连 GitHub API，带 ETag 缓存，无镜像回退。
 
 ### PUT /api/plugins/{name}/priority
 
@@ -81,6 +108,12 @@ data: {"plugin_name":"example","status":"success","message":"安装成功","prog
 
 镜像健康状态。
 
+### PUT /api/mirrors/select
+
+手动指定镜像。请求体：`{"mirror": "https://ghproxy.cc/", "mirror_type": "raw"}`；
+`mirror_type` 取 `raw`（注册表读取）或 `release`（插件下载）。
+传空字符串表示清除手动选择，恢复按延迟自动挑选。
+
 ### GET /api/logs
 
 增量获取日志（`?after=N`）。
@@ -104,6 +137,14 @@ data: {"plugin_name":"example","status":"success","message":"安装成功","prog
 ### PUT /api/config/raw
 
 更新原始 TOML 配置文本。
+
+### POST /api/restart
+
+请求进程重启：先向进度通道发送 `status = "restarting"` 事件，再触发宿主重启信号，随后进程自行释放资源并重新初始化。
+
+### GET /api/restart-progress
+
+重启进度 SSE 推送，复用 `/api/download-progress` 的广播通道与事件格式。
 
 ## 错误响应
 

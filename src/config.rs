@@ -54,6 +54,20 @@ mod napcat_config_tests {
     }
 }
 
+#[cfg(test)]
+mod plugin_config_tests {
+    use super::*;
+
+    /// 默认值与示例配置必须一致，否则缺少 [plugins] 段的配置会与样例行为相反
+    #[test]
+    fn plugins_default_to_enabled_and_match_example_config() {
+        assert!(PluginConfig::default().enabled);
+        let example: LNConfig = toml::from_str(include_str!("../config/example.toml")).unwrap();
+        assert!(example.plugins.enabled);
+        assert!(example.plugins.auto_load);
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct LoggingConfig {
     pub level: String,
@@ -132,8 +146,10 @@ fn default_webui_port() -> u16 {
     27080
 }
 
+/// 插件系统默认开启：与 config/example.toml、docs/guide/configuration.md 对齐，
+/// 也保证缺少 [plugins] 段的老配置不会突然变成"不加载任何插件"。
 fn default_enabled() -> bool {
-    false
+    true
 }
 
 fn default_plugin_dir() -> String {

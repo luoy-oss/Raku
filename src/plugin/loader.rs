@@ -12,6 +12,21 @@ use super::manager::{PluginInfo, PluginStats};
 use super::native_runtime::NativeRuntime;
 use super::runtime::PluginRuntime;
 
+/// 插件加载策略，对应配置文件的 [plugins] 段：
+/// - `auto_load = true`：目录下所有插件都加载
+/// - `auto_load = false`：只加载 `[[plugins.plugins]]` 里登记过的插件（白名单模式）
+pub struct LoadFilter<'a> {
+    pub auto_load: bool,
+    pub whitelist: &'a [String],
+}
+
+impl LoadFilter<'_> {
+    /// 该插件是否允许被加载
+    pub fn allows(&self, plugin_name: &str) -> bool {
+        self.auto_load || self.whitelist.iter().any(|name| name == plugin_name)
+    }
+}
+
 /// 插件加载器
 pub struct PluginLoader {
     plugin_dir: PathBuf,
@@ -25,7 +40,7 @@ impl PluginLoader {
     }
 
     /// 加载所有插件，返回 (插件信息列表, 插件句柄列表)
-    pub fn load_all(&self) -> Result<(Vec<PluginInfo>, Vec<PluginHandle>), String> {
+    pub fn load_all(&self, filter: &LoadFilter) -> Result<(Vec<PluginInfo>, Vec<PluginHandle>), String> {
         if !self.plugin_dir.exists() {
             fs::create_dir_all(&self.plugin_dir).map_err(|e| format!("创建插件目录失败: {}", e))?;
             info!("已创建插件目录: {:?}", self.plugin_dir);
@@ -41,22 +56,50 @@ impl PluginLoader {
                 let entry = entry.map_err(|e| format!("读取目录项失败: {}", e))?;
                 let path = entry.path();
 
-                if Self::is_plugin_file(&path) {
-                    match self.load_single(&path, idx) {
-                        Ok((info, handle)) => {
-                            info!("成功加载插件: {} (ID: {})", info.name, info.id);
-                            infos.push(info);
-                            handles.extend(handle);
-                        }
-                        Err(e) => {
-                            error!("加载插件失败 {:?}: {}", path, e);
-                        }
+                if !Self::is_plugin_file(&path) {
+                    return Ok((infos, handles));
+                }
+
+                let plugin_name = Self::plugin_name_of(&path);
+                if !filter.allows(&plugin_name) {
+                    info!(
+                        "跳过插件 {}（auto_load = false 且未列入 [[plugins.plugins]]）",
+                        plugin_name
+                    );
+                    return Ok((infos, handles));
+                }
+
+                match self.load_single(&path, idx) {
+                    Ok((info, handle)) => {
+                        info!("成功加载插件: {} (ID: {})", info.name, info.id);
+                        infos.push(info);
+                        handles.extend(handle);
+                    }
+                    Err(e) => {
+                        error!("加载插件失败 {:?}: {}", path, e);
                     }
                 }
 
                 Ok((infos, handles))
             },
         )
+    }
+
+    /// 由文件路径推导插件名，统一 DLL/SO 与嵌入式运行时（.py/.jar/.js）的取名口径，
+    /// 与 WebUI 展示名、`[[plugins.plugins]].name` 保持一致。
+    pub(crate) fn plugin_name_of(path: &Path) -> String {
+        let file_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("unknown");
+        match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
+            "py" | "jar" | "js" => path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(file_name)
+                .to_string(),
+            _ => super::native_runtime::extract_display_name(file_name),
+        }
     }
 
     /// 加载单个插件
@@ -89,11 +132,7 @@ impl PluginLoader {
             let mut runtime = NativeRuntime::new(&path.to_path_buf())?;
             let has_main = runtime.has_plugin_main();
 
-            let file_name = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("unknown");
-            let plugin_name = super::native_runtime::extract_display_name(file_name);
+            let plugin_name = Self::plugin_name_of(path);
 
             let info = PluginInfo {
                 id: default_id,
@@ -136,11 +175,7 @@ impl PluginLoader {
     ) -> Result<(PluginInfo, Option<PluginHandle>), String> {
         #[cfg(feature = "python-plugin")]
         {
-            let file_name = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("unknown");
-            let plugin_name = file_name.trim_end_matches(".py").to_string();
+            let plugin_name = Self::plugin_name_of(path);
 
             let subscriber_ids = Self::create_subscribers(&plugin_name);
 
@@ -190,11 +225,7 @@ impl PluginLoader {
     ) -> Result<(PluginInfo, Option<PluginHandle>), String> {
         #[cfg(feature = "java-plugin")]
         {
-            let file_name = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("unknown");
-            let plugin_name = file_name.trim_end_matches(".jar").to_string();
+            let plugin_name = Self::plugin_name_of(path);
 
             let subscriber_ids = Self::create_subscribers(&plugin_name);
 
@@ -244,11 +275,7 @@ impl PluginLoader {
     ) -> Result<(PluginInfo, Option<PluginHandle>), String> {
         #[cfg(feature = "quickjs-plugin")]
         {
-            let file_name = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("unknown");
-            let plugin_name = file_name.trim_end_matches(".js").to_string();
+            let plugin_name = Self::plugin_name_of(path);
 
             let subscriber_ids = Self::create_subscribers(&plugin_name);
 
@@ -369,6 +396,48 @@ impl PluginLoader {
         id: usize,
     ) -> Result<(PluginInfo, Option<PluginHandle>), String> {
         self.load_single(path, id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LoadFilter, PluginLoader};
+    use std::path::Path;
+
+    /// 自动加载模式下不限制插件
+    #[test]
+    fn auto_load_keeps_every_plugin() {
+        let whitelist: Vec<String> = Vec::new();
+        let filter = LoadFilter {
+            auto_load: true,
+            whitelist: &whitelist,
+        };
+        assert!(filter.allows("任意插件"));
+    }
+
+    /// 关闭自动加载后只放行白名单内的插件
+    #[test]
+    fn manual_mode_only_allows_whitelisted_plugins() {
+        let whitelist = vec!["echo_plugin".to_string()];
+        let filter = LoadFilter {
+            auto_load: false,
+            whitelist: &whitelist,
+        };
+        assert!(filter.allows("echo_plugin"));
+        assert!(!filter.allows("other_plugin"));
+    }
+
+    /// 插件名口径与 [[plugins.plugins]].name 一致：.py 取主干名，.so 去掉 lib 前缀
+    #[test]
+    fn plugin_name_matches_config_entry_naming() {
+        assert_eq!(
+            PluginLoader::plugin_name_of(Path::new("plugins/echo_plugin.py")),
+            "echo_plugin"
+        );
+        assert_eq!(
+            PluginLoader::plugin_name_of(Path::new("plugins/libecho_plugin.so")),
+            "echo_plugin"
+        );
     }
 }
 

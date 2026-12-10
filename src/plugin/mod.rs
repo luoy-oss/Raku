@@ -32,9 +32,11 @@ use tracing::{error, info};
 static BACKGROUND_TASKS: Once = Once::new();
 
 /// 初始化插件系统
+///
+/// `config` 为配置文件里的整个 [plugins] 段：`plugin_dir` 决定扫描目录，
+/// `auto_load` 与 `[[plugins.plugins]]` 共同决定哪些插件会被加载。
 pub async fn initialize(
-    plugins_dir: &str,
-    config_entries: &[crate::config::PluginEntry],
+    config: &crate::config::PluginConfig,
 ) -> Result<(), Box<dyn std::error::Error>> {
     info!("正在初始化插件系统...");
 
@@ -51,13 +53,24 @@ pub async fn initialize(
     });
 
     // 加载插件（加载后自动启动各插件的 plugin_main 线程，并创建 subscriber）
-    let plugin_loader = PluginLoader::new(plugins_dir);
-    let (infos, handles) = plugin_loader.load_all()?;
+    let plugin_loader = PluginLoader::new(&config.plugin_dir);
+    let whitelist: Vec<String> = config.plugins.iter().map(|entry| entry.name.clone()).collect();
+    if !config.auto_load {
+        info!(
+            "[plugins] auto_load = false，仅加载 [[plugins.plugins]] 中列出的 {} 个插件",
+            whitelist.len()
+        );
+    }
+    let filter = loader::LoadFilter {
+        auto_load: config.auto_load,
+        whitelist: &whitelist,
+    };
+    let (infos, handles) = plugin_loader.load_all(&filter)?;
 
     info!("成功加载 {} 个插件", infos.len());
 
     // 注册插件信息和句柄到全局管理器（应用配置中的 priority/block_enabled）
-    init_global_manager(infos, handles, config_entries).await;
+    init_global_manager(infos, handles, &config.plugins).await;
 
     // 初始化优先级分发列表
     let dispatch_entries = {

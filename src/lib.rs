@@ -93,9 +93,13 @@ impl LNContext {
         if let Some(ref sender) = tx {
             Plugin::sender::init_sender(sender.clone()).await;
         }
-        Plugin::initialize(&config.plugins.plugin_dir, &config.plugins.plugins)
-            .await
-            .map_err(|error| error::LNErr::Config(format!("插件初始化失败: {error}")))?;
+        if config.plugins.enabled {
+            Plugin::initialize(&config.plugins)
+                .await
+                .map_err(|error| error::LNErr::Config(format!("插件初始化失败: {error}")))?;
+        } else {
+            info!("[plugins] plugins.enabled = false，插件系统未启动");
+        }
 
         // 始终监督连接：首次失败、运行中断线都会重连。
         let napcat = config.napcat.clone();
