@@ -1,21 +1,34 @@
 # 插件系统
 
 ::: tip
-想直接写插件？跳到 [Rust 插件入门](/sdk/rust/)。
+想直接写插件？跳到 [Rust 插件入门](/sdk/rust/)，四种运行时的打包与配置细节见仓库根目录的 `PLUGIN_GUIDE.md`。
 :::
 
 ## 一句话概括
 
-宿主负责收发消息，插件负责处理逻辑。它们之间通过消息总线通信。
+宿主负责收发消息，插件负责处理逻辑。它们之间通过 FFI 消息总线通信，插件不直接连 NapCat。
 
 ## 插件是怎么加载的
 
-1. 宿主启动，扫描 `plugins/` 目录
-2. 找到 DLL/SO 文件，用 `dlopen` 加载
-3. 为每个插件在每个 topic 上创建 subscriber
-4. 调用插件的 `plugin_main`，在独立线程里跑起来
+宿主启动后：
 
-插件跑起来后，就进入了消息循环：从总线取消息，处理，可能发个回复，然后继续等下一条。
+1. 读取 `[plugins]` 段，取 `plugin_dir`（默认 `plugins`）。`enabled = false` 时整个插件系统不启动。
+2. 扫描目录，按扩展名和 feature flag 决定哪些文件算插件：
+
+| 文件 | 运行时 | Feature flag |
+|---|---|---|
+| `.dll` / `.so` | `NativeRuntime`（libloading） | 无需 |
+| `.py` | `PythonRuntime`（pyo3 嵌入 CPython） | `python-plugin` |
+| `.jar` | `JvmRuntime`（jni 嵌入 JVM） | `java-plugin` |
+| `.js` | `QuickjsRuntime`（rquickjs 嵌入 QuickJS） | `quickjs-plugin` |
+
+3. `auto_load = false` 时只加载 `[[plugins.plugins]]` 里列过名字的插件，其余跳过。
+4. 为每个插件在 `luo9_message`、`luo9_notice`、`luo9_meta_event`、`luo9_request`、`luo9_task`、`luo9_send` 上各建一个 subscriber。
+5. 把预分配的 subscriber ID 交给运行时，然后在独立线程里调用插件的 `plugin_main()`。
+
+原生插件的入口是导出的 `plugin_main` 符号，Python 是模块里的 `plugin_main()`，Java 是主类 `com.luo9.plugin.PluginMain` 的静态方法，JavaScript 是全局 `plugin_main()`。
+
+插件名由文件名推导：原生去 `.dll`/`.so` 和 `lib` 前缀，嵌入式去扩展名。这个名字同时用于 WebUI、配置和版本查询。
 
 ## 消息怎么分发
 
@@ -33,6 +46,8 @@
 
 这个机制让你可以做"消息拦截器"——比如一个安全插件，检查消息内容，觉得有问题就阻断，后面的插件就看不到了。
 
+定向推送用的是宿主预分配的 subscriber ID，所以插件代码什么都不用改：正常 `subscribe`、正常 `pop` 即可，SDK 会拿到那个预分配 ID。
+
 ## 插件怎么回复
 
 插件通过 `luo9_send` topic 发送回复：
@@ -41,7 +56,9 @@
 Bot::send_group_msg(group_id, CString::new("你好！").unwrap());
 ```
 
-宿主会从 `luo9_send` 取出请求，调用 Napcat API 发送。
+宿主会从 `luo9_send` 取出请求，调用 Napcat API 发送。发送类 API 成功后，宿主向 `luo9_sent` 发布一条 `{"Sent": {...}}` 回执，带 `message_id`、`message_format` 和 `segments`。
+
+查询类 API 的结果发到 `luo9_api_response`。发请求时指定了 `response_subscriber` 的，结果只回给那个 subscriber。
 
 ## 定时任务
 
@@ -57,13 +74,21 @@ Bot::send_group_msg(group_id, CString::new("你好！").unwrap());
 
 Cron 表达式是 6 字段格式：`秒 分 时 日 月 周`，支持 `? L W #` 等特殊字符。
 
+`luo9_task` 有 latch 机制：topic 上发布过的消息，后来的订阅者也会收到最后一条。所以要先发布任务请求，再订阅事件，否则插件会收到自己刚发的请求。
+
+## 版本查询
+
+宿主在插件加载完成后向 `luo9_version` 发布 `{"action":"query"}`，插件在 `luo9_version_reply` 回 `{"action":"response","name":"...","version":"..."}`。宿主等 5 秒，没响应的插件在 WebUI 里显示 `Unknown`。
+
 ## 热重载
 
 更新插件不用停机器人：
 
-1. 禁用插件 → 宿主调用 `unsubscribe_all()`，插件收到哨兵消息，退出循环，线程结束
-2. 替换 DLL/SO 文件
+1. 禁用插件 → 宿主对所有 topic `unsubscribe`，插件收到哨兵消息，循环退出，线程结束
+2. 替换 DLL/SO 文件（热重载会强制等线程退出，确保文件解锁）
 3. 启用插件 → 宿主重新加载，创建新 subscriber，spawn 新线程
+
+禁用最多等 500ms，超时后插件仍被标记为 inactive，但动态库可能还没真正卸载，这时替换文件会失败。
 
 整个过程对用户透明，插件代码也不需要做任何特殊处理。
 

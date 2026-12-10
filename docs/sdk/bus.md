@@ -58,8 +58,8 @@ match Bus::topic("luo9_message").wait_pop(sub_id) {
 ### 发消息
 
 ```rust
-// 广播给所有订阅者
-Bus::topic("luo9_send").publish(r#"{"action":"send_group_msg","group_id":123,"message":"hello"}"#)?;
+// 广播给所有订阅者。线格式是 SDK 的 SendRequest，action 里再套一层变体名
+Bus::topic("luo9_send").publish(r#"{"action":{"send_group_msg":{"group_id":123,"message":"hello"}}}"#)?;
 
 // 只发给指定的 subscriber
 Bus::topic("luo9_message").publish_to("targeted_msg", &[1, 3, 5])?;

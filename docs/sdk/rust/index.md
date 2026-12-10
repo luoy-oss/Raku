@@ -3,7 +3,7 @@
 ## 开始之前
 
 你需要：
-- Rust 工具链（1.75+，推荐 rustup 安装）
+- Rust 工具链（1.85+，edition 2024，推荐 rustup 安装）
 - 一个能跑的洛玖机器人（参考 [快速开始](/guide/getting-started)）
 
 ## 从模板开始
@@ -36,7 +36,7 @@ edition = "2024"
 crate-type = ["cdylib"]   # 必须，不然编译不出 DLL/SO
 
 [dependencies]
-luo9_sdk = "0.7.1"
+luo9_sdk = "0.8.0-beta.4"
 serde_json = "1.0"
 ```
 

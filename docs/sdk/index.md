@@ -5,8 +5,10 @@
 | 语言 | 状态 | 说明 |
 |---|---|---|
 | [Rust](/sdk/rust/) | ✅ 完整支持 | 官方 SDK，文档完善 |
-| [C++](/sdk/cpp/) | 🔜 即将推出 | 核心功能已实现，文档编写中 |
-| [Python](/sdk/python/) | 🔜 即将推出 | 核心功能已实现，文档编写中 |
+| [C++](/sdk/cpp/) | 🔜 SDK 开发中 | 宿主用原生 DLL/SO 运行时加载，SDK 文档编写中 |
+| [Python](/sdk/python/) | 🔜 SDK 开发中 | 宿主已有 `python-plugin` 运行时（pyo3 嵌入 CPython），SDK 文档编写中 |
+| Java / Kotlin | 🔜 SDK 开发中 | 宿主已有 `java-plugin` 运行时（jni 嵌入 JVM），入口是 `com.luo9.plugin.PluginMain` |
+| JavaScript | 🔜 SDK 开发中 | 宿主已有 `quickjs-plugin` 运行时（rquickjs 嵌入 QuickJS），入口是全局 `plugin_main()` |
 
 ## 整体结构
 
@@ -53,13 +55,15 @@
 | `luo9_request` | 宿主 → 插件 | 好友/群请求 |
 | `luo9_task` | 宿主 → 插件 | 定时任务触发 |
 | `luo9_task_miso` | 插件 → 宿主 | 创建/取消定时任务 |
-| `luo9_send` | 插件 → 宿主 | 请求发送消息 |
+| `luo9_send` | 插件 → 宿主 | 请求发送消息或查询 |
+| `luo9_sent` | 宿主 → 插件 | 发送成功回执（`{"Sent": {...}}`） |
+| `luo9_api_response` | 宿主 → 插件 | NapCat API 查询结果（`{"ApiResponse": {...}}`） |
 | `luo9_version` | 宿主 → 插件 | 版本查询 |
 | `luo9_version_reply` | 插件 → 宿主 | 版本响应 |
 
 ## 插件入口
 
-每个插件必须导出一个 `plugin_main` 函数：
+每个插件都要提供名为 `plugin_main` 的入口。原生插件导出 `extern "C" fn()`，Python 写模块级函数，Java 是 `com.luo9.plugin.PluginMain` 里的静态方法，JavaScript 写全局函数：
 
 ```rust
 #[unsafe(no_mangle)]
