@@ -399,6 +399,15 @@ impl PluginLoader {
     }
 }
 
+/// 独立的单个插件加载函数（供 enable_plugin / reload_plugin 调用）
+pub fn load_single_plugin(
+    path: &Path,
+    default_id: usize,
+) -> Result<(PluginInfo, Option<PluginHandle>), String> {
+    let loader = PluginLoader::new(path.parent().unwrap_or(Path::new(".")));
+    loader.load_single(path, default_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{LoadFilter, PluginLoader};
@@ -439,13 +448,4 @@ mod tests {
             "echo_plugin"
         );
     }
-}
-
-/// 独立的单个插件加载函数（供 enable_plugin / reload_plugin 调用）
-pub fn load_single_plugin(
-    path: &Path,
-    default_id: usize,
-) -> Result<(PluginInfo, Option<PluginHandle>), String> {
-    let loader = PluginLoader::new(path.parent().unwrap_or(Path::new(".")));
-    loader.load_single(path, default_id)
 }

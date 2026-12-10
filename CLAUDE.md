@@ -133,7 +133,9 @@ src/
 ├── sub_type.rs          # SubType 枚举（35+ 种 OneBot 子类型），手动 serde 实现
 ├── connection/
 │   ├── receiver.rs      # WebSocket 服务端，接收 Napcat 推送
-│   └── sender.rs        # WebSocket 客户端，调用 Napcat API（Bearer 认证）
+│   └── sender/
+│       ├── mod.rs       # WebSocket 客户端：连接、请求等待、断线重连
+│       └── api.rs       # 强类型 NapCat API 方法（只做参数拼装）
 ├── handler/
 │   ├── core.rs          # 顶层路由：PostType → message/event/notice/request handler
 │   ├── message.rs       # 消息处理 → plugin::dispatch_message()
@@ -258,11 +260,10 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 ## 技术债务
 
-1. **测试覆盖不均**：宿主侧 37 个单元测试，集中在 webui（18 个）、connection/sender（4 个）、message/napcat（5 个）等；handler 与 plugin/manager 仍无测试
+1. **测试覆盖不均**：宿主侧 39 个单元测试，集中在 webui（20 个）、message/napcat（5 个）、connection/sender（4 个）、plugin/loader（3 个）等；handler 与 plugin/manager 仍无测试
 2. **错误处理不统一**：三种模式并存——`LNErr`/`Box<dyn Error>`/`String`，应统一为 `LNErr`
-3. **硬编码配置路径**：`config/default.toml` 路径写死，需要靠 `LUO9_CONFIG` 覆盖
-4. **无优雅关闭**：bus 接收器循环无退出机制，无 shutdown signal
-5. **无 rustfmt/clippy 配置**：缺乏统一的代码风格约束
+3. **总线循环没有退出分支**：重启有 `RESTART_TX`，停插件有 `LNContext::shutdown()`，但 `plugin/task.rs` 的 cron 调度器与 `plugin/sender.rs` 的接收循环都没有退出路径，进程退出依赖 abort 与进程替换
+4. **无 rustfmt/clippy 配置**：缺乏统一的代码风格约束
 
 ## FFI 接口约定
 

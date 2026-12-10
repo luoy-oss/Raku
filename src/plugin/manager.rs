@@ -301,7 +301,7 @@ impl PluginManager {
             .collect();
 
         // 按优先级降序排序
-        entries.sort_by(|a, b| b.priority.cmp(&a.priority));
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.priority));
         entries
     }
 

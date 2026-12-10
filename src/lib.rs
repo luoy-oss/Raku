@@ -109,10 +109,10 @@ impl LNContext {
             loop {
                 if let Some((sender, mut events)) = session.take() {
                     while let Some(event) = events.recv().await {
-                        if napcat.event_source == EventSource::Forward {
-                            if let Err(error) = handler::core::handle(event) {
-                                warn!(%error, "处理正向 WS 事件失败");
-                            }
+                        if napcat.event_source == EventSource::Forward
+                            && let Err(error) = handler::core::handle(event)
+                        {
+                            warn!(%error, "处理正向 WS 事件失败");
                         }
                     }
                     Plugin::sender::clear_sender().await;

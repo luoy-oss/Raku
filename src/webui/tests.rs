@@ -3,6 +3,7 @@
 use super::*;
 use super::mirrors::*;
 use super::plugins::*;
+use super::config_api::*;
 use super::registry::*;
 
 // ── build_mirrored_urls ──────────────────────────────────────
@@ -239,4 +240,38 @@ async fn test_fetch_with_fallback_empty_urls() {
     let urls: Vec<String> = vec![];
     let result = fetch_with_fallback(&urls).await;
     assert!(result.is_err(), "空 URL 列表应返回错误");
+}
+
+// ── 配置补丁合并 ──────────────────────────────────────────────
+
+fn example_config() -> crate::config::LNConfig {
+    toml::from_str(include_str!("../../config/example.toml")).unwrap()
+}
+
+/// 补丁只改提到的字段，其余字段（含 event_source 之外的新字段）原样保留
+#[test]
+fn config_patch_keeps_unmentioned_fields_and_updates_event_source() {
+    let mut config = example_config();
+    let patch: toml::Value =
+        toml::from_str("[napcat]\nevent_source = \"forward\"\nws_server_port = 3100\n").unwrap();
+
+    apply_config_patch(&mut config, patch).unwrap();
+
+    assert_eq!(config.napcat.event_source, crate::config::EventSource::Forward);
+    assert_eq!(config.napcat.ws_server_port, 3100);
+    assert_eq!(config.napcat.ws_client_port, 7000, "未提及的字段必须保持原值");
+    assert_eq!(config.logging.level, "info");
+}
+
+/// 类型不符要报错，未知字段在反序列化时丢弃，不落进配置
+#[test]
+fn config_patch_rejects_wrong_types_and_drops_unknown_fields() {
+    let mut config = example_config();
+    let wrong_type: toml::Value = toml::from_str("[napcat]\nws_server_port = \"三千\"\n").unwrap();
+    assert!(apply_config_patch(&mut config, wrong_type).is_err());
+
+    let unknown: toml::Value =
+        toml::from_str("[napcat]\nnot_a_field = 1\nevent_source = \"reverse\"\n").unwrap();
+    apply_config_patch(&mut config, unknown).unwrap();
+    assert_eq!(config.napcat.event_source, crate::config::EventSource::Reverse);
 }

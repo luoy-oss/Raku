@@ -236,44 +236,6 @@ struct AvailablePlugin {
     beta_versions: Vec<BetaVersion>,
 }
 
-/// 配置更新请求
-#[derive(Deserialize)]
-struct ConfigUpdateRequest {
-    napcat: Option<NapcatConfigReq>,
-    logging: Option<LoggingConfigReq>,
-    plugins: Option<PluginConfigReq>,
-    webui: Option<WebuiConfigReq>,
-}
-
-#[derive(Deserialize)]
-struct NapcatConfigReq {
-    ws_client_host: Option<String>,
-    ws_client_port: Option<u16>,
-    ws_server_host: Option<String>,
-    ws_server_port: Option<u16>,
-    timeout_seconds: Option<u64>,
-    token: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct LoggingConfigReq {
-    level: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct PluginConfigReq {
-    enabled: Option<bool>,
-    plugin_dir: Option<String>,
-    auto_load: Option<bool>,
-}
-
-#[derive(Deserialize)]
-struct WebuiConfigReq {
-    host: Option<String>,
-    port: Option<u16>,
-    token: Option<String>,
-}
-
 #[derive(Deserialize)]
 struct RawConfigUpdate {
     content: String,

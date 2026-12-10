@@ -16,47 +16,30 @@ pub(crate) async fn api_logs(Query(q): Query<LogQuery>) -> impl IntoResponse {
 }
 
 /// 获取当前配置（JSON 格式）
+///
+/// 直接序列化 LNConfig，新增配置字段自动出现在返回体里，不需要在这里逐项列举。
 pub(crate) async fn api_config_get() -> impl IntoResponse {
     match crate::config::LNConfig::load() {
-        Ok(config) => Json(serde_json::json!({
-            "ok": true,
-            "config": {
-                "napcat": {
-                    "ws_client_host": config.napcat.ws_client_host,
-                    "ws_client_port": config.napcat.ws_client_port,
-                    "ws_server_host": config.napcat.ws_server_host,
-                    "ws_server_port": config.napcat.ws_server_port,
-                    "timeout_seconds": config.napcat.timeout_seconds,
-                    "token": config.napcat.token,
-                },
-                "logging": {
-                    "level": config.logging.level,
-                },
-                "plugins": {
-                    "enabled": config.plugins.enabled,
-                    "plugin_dir": config.plugins.plugin_dir,
-                    "auto_load": config.plugins.auto_load,
-                },
-                "webui": {
-                    "host": config.webui.host,
-                    "port": config.webui.port,
-                    "token": config.webui.token,
-                },
-            }
-        }))
-        .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"ok": false, "message": format!("加载配置失败: {e}")})),
-        )
+        Ok(config) => match serde_json::to_value(&config) {
+            Ok(value) => Json(serde_json::json!({"ok": true, "config": value})).into_response(),
+            Err(e) => json_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("序列化配置失败: {e}"),
+            )
             .into_response(),
+        },
+        Err(e) => json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("加载配置失败: {e}"),
+        )
+        .into_response(),
     }
 }
 
-/// 更新配置（JSON 格式，合并更新）
-pub(crate) async fn api_config_put(Json(req): Json<ConfigUpdateRequest>) -> impl IntoResponse {
+/// 更新配置（JSON 补丁，按 TOML 表递归合并）
+pub(crate) async fn api_config_put(Json(patch): Json<toml::Value>) -> impl IntoResponse {
     let mut config = match crate::config::LNConfig::load() {
-        Ok(c) => c,
+        Ok(config) => config,
         Err(e) => {
             return json_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -65,55 +48,8 @@ pub(crate) async fn api_config_put(Json(req): Json<ConfigUpdateRequest>) -> impl
         }
     };
 
-    if let Some(napcat) = req.napcat {
-        if let Some(v) = napcat.ws_client_host {
-            config.napcat.ws_client_host = v;
-        }
-        if let Some(v) = napcat.ws_client_port {
-            config.napcat.ws_client_port = v;
-        }
-        if let Some(v) = napcat.ws_server_host {
-            config.napcat.ws_server_host = v;
-        }
-        if let Some(v) = napcat.ws_server_port {
-            config.napcat.ws_server_port = v;
-        }
-        if let Some(v) = napcat.timeout_seconds {
-            config.napcat.timeout_seconds = v;
-        }
-        if let Some(v) = napcat.token {
-            config.napcat.token = v;
-        }
-    }
-
-    if let Some(logging) = req.logging
-        && let Some(v) = logging.level
-    {
-        config.logging.level = v;
-    }
-
-    if let Some(plugins) = req.plugins {
-        if let Some(v) = plugins.enabled {
-            config.plugins.enabled = v;
-        }
-        if let Some(v) = plugins.plugin_dir {
-            config.plugins.plugin_dir = v;
-        }
-        if let Some(v) = plugins.auto_load {
-            config.plugins.auto_load = v;
-        }
-    }
-
-    if let Some(webui) = req.webui {
-        if let Some(v) = webui.host {
-            config.webui.host = v;
-        }
-        if let Some(v) = webui.port {
-            config.webui.port = v;
-        }
-        if let Some(v) = webui.token {
-            config.webui.token = v;
-        }
+    if let Err(e) = apply_config_patch(&mut config, patch) {
+        return json_err(StatusCode::BAD_REQUEST, &e);
     }
 
     if let Err(e) = config.save() {
@@ -125,6 +61,41 @@ pub(crate) async fn api_config_put(Json(req): Json<ConfigUpdateRequest>) -> impl
 
     info!("配置已更新");
     json_ok("配置已保存")
+}
+
+/// 把补丁合并进当前配置并重新校验。
+///
+/// 基准是带类型的当前配置（toml::Value::try_from），所以补丁没提到的字段原样保留，
+/// 结构体新增字段自动可见；补丁里多出来的未知字段会在反序列化时被 serde 丢弃，
+/// 不会写进配置文件。这样配置结构与接口之间只剩一处定义，不会再漂移。
+pub(crate) fn apply_config_patch(
+    config: &mut crate::config::LNConfig,
+    patch: toml::Value,
+) -> Result<(), String> {
+    let mut merged =
+        toml::Value::try_from(&*config).map_err(|e| format!("序列化当前配置失败: {e}"))?;
+    merge_config_value(&mut merged, patch);
+    *config = merged
+        .try_into()
+        .map_err(|e| format!("配置字段校验失败: {e}"))?;
+    Ok(())
+}
+
+/// 递归合并：两边都是表就按字段往下走，否则整体替换
+pub(crate) fn merge_config_value(base: &mut toml::Value, patch: toml::Value) {
+    match (base, patch) {
+        (toml::Value::Table(base_table), toml::Value::Table(patch_table)) => {
+            for (key, value) in patch_table {
+                match base_table.get_mut(&key) {
+                    Some(slot) => merge_config_value(slot, value),
+                    None => {
+                        base_table.insert(key, value);
+                    }
+                }
+            }
+        }
+        (slot, value) => *slot = value,
+    }
 }
 
 /// 获取原始 TOML 配置
@@ -163,4 +134,3 @@ pub(crate) async fn api_config_raw_put(Json(req): Json<RawConfigUpdate>) -> impl
     info!("原始配置已更新");
     json_ok("配置已保存，重启后生效")
 }
-

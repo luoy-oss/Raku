@@ -98,15 +98,15 @@ impl Message {
 
         let message_id = data
             .get("message_id")
-            .and_then(|v| unsigned_id(v))
+            .and_then(unsigned_id)
             .or_else(|| {
                 data.get("message_id")
                     .and_then(|v| v.as_str().and_then(|s| s.parse().ok()))
             })
             .unwrap_or(0);
 
-        let message_seq = data.get("message_seq").and_then(|v| unsigned_id(v));
-        let real_id = data.get("real_id").and_then(|v| unsigned_id(v));
+        let message_seq = data.get("message_seq").and_then(unsigned_id);
+        let real_id = data.get("real_id").and_then(unsigned_id);
         let real_seq = data
             .get("real_seq")
             .and_then(|v| v.as_str())
@@ -114,9 +114,9 @@ impl Message {
 
         let user_id = data
             .get("user_id")
-            .and_then(|v| unsigned_id(v))
+            .and_then(unsigned_id)
             .unwrap_or(0);
-        let group_id = data.get("group_id").and_then(|v| unsigned_id(v));
+        let group_id = data.get("group_id").and_then(unsigned_id);
 
         let mut segments: Vec<luo9_sdk::segment::Segment> = data
             .get("message")
@@ -144,7 +144,7 @@ impl Message {
             segments = luo9_sdk::segment::from_cq(&raw_message);
         }
 
-        let font = data.get("font").and_then(|v| unsigned_id(v)).unwrap_or(0) as u32;
+        let font = data.get("font").and_then(unsigned_id).unwrap_or(0) as u32;
 
         let sender: Sender = data
             .get("sender")
@@ -175,10 +175,10 @@ impl Message {
             .unwrap_or("array")
             .to_string();
 
-        let time = data.get("time").and_then(|v| unsigned_id(v)).unwrap_or(0);
+        let time = data.get("time").and_then(unsigned_id).unwrap_or(0);
         let self_id = data
             .get("self_id")
-            .and_then(|v| unsigned_id(v))
+            .and_then(unsigned_id)
             .unwrap_or(0);
 
         Self {

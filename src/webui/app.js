@@ -1146,6 +1146,7 @@
 
   function fillConfigForm(config) {
     if (config.napcat) {
+      setVal('cfg-event-source', config.napcat.event_source);
       setVal('cfg-ws-client-host', config.napcat.ws_client_host);
       setVal('cfg-ws-client-port', config.napcat.ws_client_port);
       setVal('cfg-ws-server-host', config.napcat.ws_server_host);
@@ -1191,6 +1192,7 @@
   window.saveConfig = async function () {
     const config = {
       napcat: {
+        event_source: getVal('cfg-event-source'),
         ws_client_host: getVal('cfg-ws-client-host'),
         ws_client_port: parseInt(getVal('cfg-ws-client-port'), 10) || 0,
         ws_server_host: getVal('cfg-ws-server-host'),

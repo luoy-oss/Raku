@@ -140,6 +140,12 @@
         <!-- Napcat 配置 -->
         <div class="config-group">
           <h3>🔌 Napcat 连接</h3>
+          <label>事件来源
+            <select id="cfg-event-source">
+              <option value="reverse">reverse（反向 WS 接收事件）</option>
+              <option value="forward">forward（消费 API 正向 WS 事件）</option>
+            </select>
+          </label>
           <label>WebSocket 客户端主机
             <input type="text" id="cfg-ws-client-host" placeholder="0.0.0.0">
           </label>

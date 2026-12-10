@@ -14,11 +14,13 @@
 
 ```toml
 [napcat]
-ws_client_host = "127.0.0.1"
-ws_client_port = 3001
+# reverse：走反向 WS 收事件（默认）；forward：直接消费 API 正向 WS 上的事件
+event_source = "reverse"
+ws_client_host = "0.0.0.0"
+ws_client_port = 7000
 ws_server_host = "127.0.0.1"
-ws_server_port = 23001
-timeout_seconds = 30
+ws_server_port = 3000
+timeout_seconds = 10
 token = ""
 
 [logging]
@@ -49,6 +51,7 @@ token = ""
 
 | 字段 | 说明 |
 |---|---|
+| `event_source` | 事件来源：`reverse`（默认，反向 WS 接收事件）/ `forward`（消费 API 正向 WS 上的事件，不再启动反向监听）。两者只能选一个，否则同一条消息会被处理两次 |
 | `ws_client_host` / `ws_client_port` | 接收消息用的 WebSocket 地址 |
 | `ws_server_host` / `ws_server_port` | 调 Napcat API 用的地址 |
 | `timeout_seconds` | 连接超时 |
