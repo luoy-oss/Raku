@@ -93,9 +93,13 @@ impl LNContext {
         if let Some(ref sender) = tx {
             Plugin::sender::init_sender(sender.clone()).await;
         }
-        Plugin::initialize(&config.plugins.plugin_dir, &config.plugins.plugins)
-            .await
-            .map_err(|error| error::LNErr::Config(format!("插件初始化失败: {error}")))?;
+        if config.plugins.enabled {
+            Plugin::initialize(&config.plugins)
+                .await
+                .map_err(|error| error::LNErr::Config(format!("插件初始化失败: {error}")))?;
+        } else {
+            info!("[plugins] plugins.enabled = false，插件系统未启动");
+        }
 
         // 始终监督连接：首次失败、运行中断线都会重连。
         let napcat = config.napcat.clone();
@@ -105,10 +109,10 @@ impl LNContext {
             loop {
                 if let Some((sender, mut events)) = session.take() {
                     while let Some(event) = events.recv().await {
-                        if napcat.event_source == EventSource::Forward {
-                            if let Err(error) = handler::core::handle(event) {
-                                warn!(%error, "处理正向 WS 事件失败");
-                            }
+                        if napcat.event_source == EventSource::Forward
+                            && let Err(error) = handler::core::handle(event)
+                        {
+                            warn!(%error, "处理正向 WS 事件失败");
                         }
                     }
                     Plugin::sender::clear_sender().await;
@@ -216,6 +220,7 @@ impl LNContext {
         manager.clear();
         drop(manager);
 
+        plugin::shutdown_background().await;
         plugin::update_dispatch_list(Vec::new());
         plugin::sender::clear_sender().await;
         if let Some(sender) = self.tx.take() {

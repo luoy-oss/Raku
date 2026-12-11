@@ -3,7 +3,6 @@ use crate::notice::{Notice, NoticeType};
 use crate::plugin::dispatch_notice;
 use tracing::{debug, warn};
 
-#[cfg(feature = "napcat")]
 pub fn handle_notice(notice: Notice) -> Result<()> {
     debug!("收到通知: {:?}", notice);
 

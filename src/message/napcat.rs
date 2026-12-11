@@ -74,6 +74,8 @@ pub struct Message {
     pub segments: Vec<luo9_sdk::segment::Segment>,
     pub signed_message_id: Option<i64>,
     pub target_id: Option<u64>,
+    /// 完整原始事件：保留尚未建模的 NapCat / OneBot 字段（含 message 数组原文）。
+    pub raw_event: Value,
 }
 
 fn unsigned_id(value: &Value) -> Option<u64> {
@@ -96,15 +98,15 @@ impl Message {
 
         let message_id = data
             .get("message_id")
-            .and_then(|v| unsigned_id(v))
+            .and_then(unsigned_id)
             .or_else(|| {
                 data.get("message_id")
                     .and_then(|v| v.as_str().and_then(|s| s.parse().ok()))
             })
             .unwrap_or(0);
 
-        let message_seq = data.get("message_seq").and_then(|v| unsigned_id(v));
-        let real_id = data.get("real_id").and_then(|v| unsigned_id(v));
+        let message_seq = data.get("message_seq").and_then(unsigned_id);
+        let real_id = data.get("real_id").and_then(unsigned_id);
         let real_seq = data
             .get("real_seq")
             .and_then(|v| v.as_str())
@@ -112,9 +114,9 @@ impl Message {
 
         let user_id = data
             .get("user_id")
-            .and_then(|v| unsigned_id(v))
+            .and_then(unsigned_id)
             .unwrap_or(0);
-        let group_id = data.get("group_id").and_then(|v| unsigned_id(v));
+        let group_id = data.get("group_id").and_then(unsigned_id);
 
         let mut segments: Vec<luo9_sdk::segment::Segment> = data
             .get("message")
@@ -142,7 +144,7 @@ impl Message {
             segments = luo9_sdk::segment::from_cq(&raw_message);
         }
 
-        let font = data.get("font").and_then(|v| unsigned_id(v)).unwrap_or(0) as u32;
+        let font = data.get("font").and_then(unsigned_id).unwrap_or(0) as u32;
 
         let sender: Sender = data
             .get("sender")
@@ -173,10 +175,10 @@ impl Message {
             .unwrap_or("array")
             .to_string();
 
-        let time = data.get("time").and_then(|v| unsigned_id(v)).unwrap_or(0);
+        let time = data.get("time").and_then(unsigned_id).unwrap_or(0);
         let self_id = data
             .get("self_id")
-            .and_then(|v| unsigned_id(v))
+            .and_then(unsigned_id)
             .unwrap_or(0);
 
         Self {
@@ -203,6 +205,7 @@ impl Message {
             segments,
             signed_message_id: data.get("message_id").and_then(signed_id),
             target_id: data.get("target_id").and_then(unsigned_id),
+            raw_event: data,
         }
     }
 
@@ -251,5 +254,52 @@ mod tests {
             message.message,
             "[CQ:image,url=https://example.test/a&#44;b]&amp;#91;"
         );
+    }
+
+    /// 段与原始事件：未建模的段类型、事件字段都不该在宿主侧消失
+    #[test]
+    fn segments_and_unknown_event_fields_survive() {
+        let event = json!({
+            "time": 1,
+            "self_id": 2,
+            "post_type": "message",
+            "message_type": "group",
+            "message_id": "123",
+            "user_id": 4,
+            "group_id": 5,
+            "raw_message": "[CQ:video,file=clip.mp4]",
+            "message": [
+                {"type": "text", "data": {"text": "hello"}},
+                {"type": "video", "data": {"file": "clip.mp4", "extra": {"codec": "h265"}}},
+                {"type": "future_segment", "data": {"opaque": [1, 2, 3]}}
+            ],
+            "future_event_field": {"nested": true}
+        });
+        let message = Message::new(event);
+
+        assert_eq!(message.segments.len(), 3);
+        assert_eq!(message.segments[1].kind, "video");
+        assert_eq!(message.segments[1].data["extra"]["codec"], "h265");
+        assert_eq!(message.segments[2].kind, "future_segment");
+        // message 是由段重新拼出的 CQ 原文；协议里的 raw_message 另存在 raw_event 里
+        assert!(message.message.contains("hello"));
+        assert_eq!(message.raw_event["raw_message"], "[CQ:video,file=clip.mp4]");
+        assert_eq!(message.raw_event["future_event_field"]["nested"], true);
+        assert!(message.raw_event["message"].is_array());
+    }
+
+    /// 字符串 message_id 与缺失 message 数组：退化成 CQ 段，仍然可读
+    #[test]
+    fn string_message_id_and_missing_array_fall_back_to_cq_segments() {
+        let message = Message::new(json!({
+            "message_id": "42",
+            "user_id": 9,
+            "raw_message": "hello &amp; goodbye"
+        }));
+        assert_eq!(message.message_id, 42);
+        assert_eq!(message.segments.len(), 1);
+        assert_eq!(message.segments[0].kind, "text");
+        assert_eq!(message.message, "hello &amp; goodbye");
+        assert_eq!(message.raw_event["raw_message"], "hello &amp; goodbye");
     }
 }

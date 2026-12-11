@@ -180,6 +180,13 @@ pub fn init(level: &str) {
 mod tests {
     use super::*;
 
+    /// 日志缓冲是进程级全局状态：这几个用例必须串行执行，否则会互相清空半行
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn serial() -> MutexGuard<'static, ()> {
+        TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     fn reset() {
         let mut buffer = lock();
         buffer.lines.clear();
@@ -188,6 +195,7 @@ mod tests {
 
     #[test]
     fn one_write_with_several_lines_becomes_several_entries() {
+        let _guard = serial();
         reset();
         push_chunk("第一行\n第二行\n");
         let (lines, _) = snapshot(None);
@@ -198,6 +206,7 @@ mod tests {
 
     #[test]
     fn a_split_line_is_joined_before_it_is_published() {
+        let _guard = serial();
         reset();
         push_chunk("hel");
         assert!(snapshot(None).0.is_empty());
@@ -208,6 +217,7 @@ mod tests {
 
     #[test]
     fn cursor_still_advances_after_the_buffer_is_full() {
+        let _guard = serial();
         reset();
         for index in 0..(MAX_LOG_LINES + 20) {
             push_chunk(&format!("line-{index}\n"));

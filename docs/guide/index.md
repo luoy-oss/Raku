@@ -30,7 +30,8 @@ Napcat ──WebSocket──> 宿主（Rust）
                      ├── luo9_request      → 插件收到请求事件
                      ├── luo9_task         → 插件收到定时任务触发
                      ├── luo9_task_miso    → 插件发布任务请求
-                     └── luo9_send         → 插件请求发送消息
+                     ├── luo9_send         → 插件请求发送消息
+                     └── luo9_sent         → 插件收到发送回执
                           │
                      插件（DLL/SO，独立线程）
 ```

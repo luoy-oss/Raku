@@ -15,8 +15,10 @@ token="token"
 level = "info"
 
 [plugins]
+# 是否启动插件系统；false 时完全不加载任何插件
 enabled = true
 plugin_dir = "plugins"
+# true：加载 plugin_dir 下所有插件；false：只加载下面 [[plugins.plugins]] 中列出的插件
 auto_load = true
 plugins = []
 

@@ -1,0 +1,365 @@
+//! WebUI 单元测试。
+
+use super::config_api::*;
+use super::mirrors::*;
+use super::plugins::*;
+use super::registry::*;
+use super::update::*;
+use super::*;
+use std::collections::HashSet;
+
+// ── build_mirrored_urls ──────────────────────────────────────
+
+#[test]
+fn test_build_mirrored_urls_registry() {
+    let urls = build_mirrored_urls(REGISTRY_URL, GITHUB_RAW_MIRRORS);
+    // 镜像优先（每个镜像 = 前缀 + 完整原始地址），原始直连在最后兜底
+    assert_eq!(urls.len(), 1 + GITHUB_RAW_MIRRORS.len());
+    for (mirror, url) in GITHUB_RAW_MIRRORS
+        .iter()
+        .zip(&urls[..GITHUB_RAW_MIRRORS.len()])
+    {
+        assert!(url.starts_with(mirror), "镜像前缀不符: {url}");
+        assert!(
+            url.ends_with(REGISTRY_URL),
+            "镜像 URL 应以原始地址结尾: {url}"
+        );
+    }
+    assert_eq!(urls[GITHUB_RAW_MIRRORS.len()], REGISTRY_URL);
+}
+
+#[test]
+fn test_build_mirrored_urls_release() {
+    let primary = "https://github.com/luo9-bot/plugin/releases/download/v1.0/plugin.dll";
+    let urls = build_mirrored_urls(primary, GITHUB_RELEASE_MIRRORS);
+    assert_eq!(urls.len(), 1 + GITHUB_RELEASE_MIRRORS.len());
+    for (mirror, url) in GITHUB_RELEASE_MIRRORS
+        .iter()
+        .zip(&urls[..GITHUB_RELEASE_MIRRORS.len()])
+    {
+        assert!(url.starts_with(mirror), "镜像前缀不符: {url}");
+        assert!(url.ends_with(primary), "镜像 URL 应以原始地址结尾: {url}");
+    }
+    assert_eq!(urls[GITHUB_RELEASE_MIRRORS.len()], primary);
+}
+
+#[test]
+fn test_build_mirrored_urls_empty_mirrors() {
+    let urls = build_mirrored_urls("https://example.com/file.json", &[]);
+    assert_eq!(urls.len(), 1);
+    assert_eq!(urls[0], "https://example.com/file.json");
+}
+
+// ── detect_platform ──────────────────────────────────────────
+
+#[test]
+fn test_detect_platform_format() {
+    let platform = detect_platform();
+    let parts: Vec<&str> = platform.split('-').collect();
+    assert_eq!(parts.len(), 2, "平台格式应为 os-arch");
+    assert!(
+        ["windows", "linux", "macos"].contains(&parts[0]),
+        "未知操作系统: {}",
+        parts[0]
+    );
+    assert!(
+        ["x86_64", "aarch64", "unknown"].contains(&parts[1]),
+        "未知架构: {}",
+        parts[1]
+    );
+}
+
+#[test]
+fn test_detect_platform_current() {
+    let platform = detect_platform();
+    if cfg!(target_os = "windows") {
+        assert!(platform.starts_with("windows"));
+    } else if cfg!(target_os = "linux") {
+        assert!(platform.starts_with("linux"));
+    } else {
+        assert!(platform.starts_with("macos"));
+    }
+}
+
+// ── extract_plugin_name ──────────────────────────────────────
+
+#[test]
+fn test_extract_plugin_name_native() {
+    assert_eq!(
+        extract_plugin_name("plugin_doro.dll").as_deref(),
+        Some("plugin_doro")
+    );
+    assert_eq!(
+        extract_plugin_name("plugin_doro.so").as_deref(),
+        Some("plugin_doro")
+    );
+    // lib 前缀按文档约定去掉，启用态与禁用态同名
+    assert_eq!(
+        extract_plugin_name("libplugin_doro.so").as_deref(),
+        Some("plugin_doro")
+    );
+}
+
+#[test]
+fn test_extract_plugin_name_disabled_variant() {
+    assert_eq!(
+        extract_plugin_name("plugin_doro.dll.disabled").as_deref(),
+        Some("plugin_doro")
+    );
+    assert_eq!(
+        extract_plugin_name("libplugin_doro.so.disabled").as_deref(),
+        Some("plugin_doro")
+    );
+}
+
+/// 嵌入式插件以前被这个函数判成「不是插件」，于是 WebUI 里永远看不到它们
+#[test]
+fn test_extract_plugin_name_embedded() {
+    assert_eq!(
+        extract_plugin_name("echo_plugin.py").as_deref(),
+        Some("echo_plugin")
+    );
+    assert_eq!(
+        extract_plugin_name("echo_plugin.jar").as_deref(),
+        Some("echo_plugin")
+    );
+    assert_eq!(
+        extract_plugin_name("echo_plugin.js").as_deref(),
+        Some("echo_plugin")
+    );
+    assert_eq!(
+        extract_plugin_name("echo_plugin.py.disabled").as_deref(),
+        Some("echo_plugin")
+    );
+}
+
+#[test]
+fn test_extract_plugin_name_unknown() {
+    assert_eq!(extract_plugin_name("readme.txt"), None);
+    assert_eq!(extract_plugin_name("config.toml"), None);
+    assert_eq!(extract_plugin_name(".versions.json"), None);
+}
+
+// ── Registry JSON 解析 ───────────────────────────────────────
+
+#[test]
+fn test_registry_parse_empty() {
+    let json = r#"{"plugins": {}}"#;
+    let registry: Registry = serde_json::from_str(json).unwrap();
+    assert!(registry.plugins.is_empty());
+}
+
+#[test]
+fn test_registry_parse_single_plugin() {
+    let json = r#"{
+        "plugins": {
+            "test_plugin": {
+                "description": "测试插件",
+                "repo": "luo9-bot/test-plugin",
+                "tags": ["工具"],
+                "versions": [
+                    {
+                        "version": "1.0.0",
+                        "tag": "v1.0.0",
+                        "sdk_version": "0.6.0",
+                        "assets": {
+                            "windows-x86_64": "test_plugin.dll",
+                            "linux-x86_64": "libtest_plugin.so"
+                        }
+                    }
+                ]
+            }
+        }
+    }"#;
+    let registry: Registry = serde_json::from_str(json).unwrap();
+    let plugin = registry.plugins.get("test_plugin").unwrap();
+    assert_eq!(plugin.description, "测试插件");
+    assert_eq!(plugin.repo, "luo9-bot/test-plugin");
+    assert_eq!(plugin.tags, vec!["工具"]);
+    assert_eq!(plugin.versions.len(), 1);
+    assert_eq!(plugin.versions[0].version, "1.0.0");
+    assert_eq!(plugin.versions[0].assets.len(), 2);
+}
+
+#[test]
+fn test_registry_parse_no_tags_no_versions() {
+    let json = r#"{
+        "plugins": {
+            "bare_plugin": {
+                "description": "裸插件",
+                "repo": "luo9-bot/bare-plugin"
+            }
+        }
+    }"#;
+    let registry: Registry = serde_json::from_str(json).unwrap();
+    let plugin = registry.plugins.get("bare_plugin").unwrap();
+    assert!(plugin.tags.is_empty());
+    assert!(plugin.versions.is_empty());
+}
+
+// ── URL 构建验证 ─────────────────────────────────────────────
+
+#[test]
+fn test_registry_url_is_valid() {
+    assert!(REGISTRY_URL.starts_with("https://"));
+    assert!(REGISTRY_URL.contains("raw.githubusercontent.com"));
+    assert!(REGISTRY_URL.ends_with(".json"));
+}
+
+#[test]
+fn test_mirror_urls_all_https() {
+    for mirror in GITHUB_RAW_MIRRORS {
+        assert!(
+            mirror.starts_with("https://"),
+            "镜像必须使用 HTTPS: {mirror}"
+        );
+        assert!(mirror.ends_with('/'), "镜像前缀必须以 / 结尾: {mirror}");
+    }
+    for mirror in GITHUB_RELEASE_MIRRORS {
+        assert!(
+            mirror.starts_with("https://"),
+            "镜像必须使用 HTTPS: {mirror}"
+        );
+        assert!(mirror.ends_with('/'), "镜像前缀必须以 / 结尾: {mirror}");
+    }
+}
+
+// ── fetch_with_fallback 集成测试 ─────────────────────────────
+
+#[tokio::test]
+async fn test_fetch_with_fallback_all_fail() {
+    let urls = vec![
+        "https://this-domain-does-not-exist-12345.com/fail".to_string(),
+        "https://this-also-does-not-exist-12345.com/fail".to_string(),
+    ];
+    let result = fetch_with_fallback(&urls).await;
+    assert!(result.is_err(), "所有 URL 都失败时应返回错误");
+}
+
+#[tokio::test]
+async fn test_fetch_with_fallback_success() {
+    // 使用 httpbin 的稳定公共端点
+    let urls = vec!["https://httpbin.org/get".to_string()];
+    let result = fetch_with_fallback(&urls).await;
+    assert!(result.is_ok(), "正常 URL 应成功: {:?}", result.err());
+    let body = result.unwrap();
+    assert!(body.contains("url"), "响应应包含 url 字段");
+}
+
+#[tokio::test]
+async fn test_fetch_with_fallback_first_fails_second_succeeds() {
+    let urls = vec![
+        "https://this-domain-does-not-exist-12345.com/fail".to_string(),
+        "https://httpbin.org/get".to_string(),
+    ];
+    let result = fetch_with_fallback(&urls).await;
+    assert!(
+        result.is_ok(),
+        "第一个失败后应 fallback 到第二个: {:?}",
+        result.err()
+    );
+}
+
+#[tokio::test]
+async fn test_fetch_with_fallback_empty_urls() {
+    let urls: Vec<String> = vec![];
+    let result = fetch_with_fallback(&urls).await;
+    assert!(result.is_err(), "空 URL 列表应返回错误");
+}
+
+// ── 配置补丁合并 ──────────────────────────────────────────────
+
+fn example_config() -> crate::config::LNConfig {
+    toml::from_str(include_str!("../../config/example.toml")).unwrap()
+}
+
+/// 补丁只改提到的字段，其余字段（含 event_source 之外的新字段）原样保留
+#[test]
+fn config_patch_keeps_unmentioned_fields_and_updates_event_source() {
+    let mut config = example_config();
+    let patch: toml::Value =
+        toml::from_str("[napcat]\nevent_source = \"forward\"\nws_server_port = 3100\n").unwrap();
+
+    apply_config_patch(&mut config, patch).unwrap();
+
+    assert_eq!(
+        config.napcat.event_source,
+        crate::config::EventSource::Forward
+    );
+    assert_eq!(config.napcat.ws_server_port, 3100);
+    assert_eq!(
+        config.napcat.ws_client_port, 7000,
+        "未提及的字段必须保持原值"
+    );
+    assert_eq!(config.logging.level, "info");
+}
+
+/// 类型不符要报错，未知字段在反序列化时丢弃，不落进配置
+#[test]
+fn config_patch_rejects_wrong_types_and_drops_unknown_fields() {
+    let mut config = example_config();
+    let wrong_type: toml::Value = toml::from_str("[napcat]\nws_server_port = \"三千\"\n").unwrap();
+    assert!(apply_config_patch(&mut config, wrong_type).is_err());
+
+    let unknown: toml::Value =
+        toml::from_str("[napcat]\nnot_a_field = 1\nevent_source = \"reverse\"\n").unwrap();
+    apply_config_patch(&mut config, unknown).unwrap();
+    assert_eq!(
+        config.napcat.event_source,
+        crate::config::EventSource::Reverse
+    );
+}
+// ── update：一键更新的待更新筛选 ─────────────────────────────
+
+fn registry_plugin(versions: &[&str]) -> RegistryPlugin {
+    RegistryPlugin {
+        description: String::new(),
+        repo: "luo9-bot/example".to_string(),
+        tags: Vec::new(),
+        versions: versions
+            .iter()
+            .map(|version| RegistryVersion {
+                version: version.to_string(),
+                tag: format!("v{version}"),
+                sdk_version: String::new(),
+                assets: HashMap::new(),
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn test_needs_update_版本记录缺失视为可更新() {
+    assert!(needs_update(None, "1.0.0"));
+    assert!(!needs_update(Some("1.0.0"), "1.0.0"));
+    assert!(needs_update(Some("0.9.0"), "1.0.0"));
+    // 注册表没有版本号时不产生候选
+    assert!(!needs_update(Some("1.0.0"), ""));
+}
+
+#[test]
+fn test_select_update_candidates_只收已安装且落后的插件() {
+    let mut plugins = HashMap::new();
+    plugins.insert("alpha".to_string(), registry_plugin(&["1.1.0"]));
+    plugins.insert("beta".to_string(), registry_plugin(&["0.3.0-beta.1"]));
+    plugins.insert("gamma".to_string(), registry_plugin(&["2.0.0", "1.9.0"]));
+    plugins.insert("no_version".to_string(), registry_plugin(&[]));
+    let registry = Registry { plugins };
+
+    let mut installed_versions = HashMap::new();
+    installed_versions.insert("alpha".to_string(), "1.0.0".to_string());
+    installed_versions.insert("beta".to_string(), "0.3.0-beta.1".to_string());
+    installed_versions.insert("gamma".to_string(), "1.9.0".to_string());
+    let installed_names: HashSet<String> = ["alpha", "beta", "gamma", "delta"]
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+
+    let candidates = select_update_candidates(&registry, &installed_versions, &installed_names);
+    let names: Vec<&str> = candidates.iter().map(|(name, _)| name.as_str()).collect();
+    // delta 不在注册表、beta 已是最新、no_version 没有版本号，都不进候选
+    assert_eq!(names, vec!["alpha", "gamma"]);
+    assert_eq!(candidates[0].1.version, "1.1.0");
+    assert_eq!(candidates[1].1.version, "2.0.0");
+}
+

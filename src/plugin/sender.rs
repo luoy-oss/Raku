@@ -28,10 +28,10 @@ pub async fn is_connected() -> bool {
         .is_some_and(|sender| !sender.is_closed())
 }
 
-pub fn start_send_receiver() {
+pub fn start_send_receiver() -> bus::TopicReceiver {
     // 限制并发数量，避免 API 请求积压成为无界 tokio task。
     let permits = std::sync::Arc::new(Semaphore::new(32));
-    bus::start_topic_receiver(bus::TOPIC_SEND, move |json| {
+    bus::TopicReceiver::start(bus::TOPIC_SEND, move |json| {
         let permits = permits.clone();
         async move {
             match serde_json::from_str::<SendRequest>(&json) {
@@ -47,7 +47,7 @@ pub fn start_send_receiver() {
                 Err(error) => error!(%error, "解析发送请求失败"),
             }
         }
-    });
+    })
 }
 
 async fn handle_request(request: SendRequest) {

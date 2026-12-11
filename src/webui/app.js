@@ -106,6 +106,8 @@
         if (btn.dataset.tab === 'config') refreshConfig();
         // 切换到镜像时加载
         if (btn.dataset.tab === 'mirrors') refreshMirrors();
+        // 切换到定时任务时加载
+        if (btn.dataset.tab === 'tasks') refreshTasks();
       });
     });
   }
@@ -242,6 +244,7 @@
               ${errorCount > 0 ? `<span class="stat-badge stat-error" title="错误次数">❌ ${errorCount}</span>` : ''}
             </div>
             <div class="plugin-file">${esc(p.file)}</div>
+            ${p.load_error ? `<div class="plugin-load-error">ⓘ ${esc(p.load_error)}</div>` : ''}
             <div class="plugin-controls">
               <label class="control-label" title="优先级越高越先收到消息">
                 优先级:
@@ -256,7 +259,7 @@
             </div>
           </div>
           <div class="plugin-meta">
-            <span class="badge ${p.active ? 'badge-on' : 'badge-off'}">${p.active ? '运行中' : '已停止'}</span>
+            ${runStateBadge(p)}
             <span class="badge ${p.enabled ? 'badge-on' : 'badge-off'}">${p.enabled ? '启用' : '禁用'}</span>
             <button class="btn btn-sm btn-accent" onclick="reloadPlugin('${esc(p.name)}')" title="热重载">重载</button>
             <button class="btn btn-sm ${p.enabled ? 'btn-danger' : 'btn-success'}"
@@ -273,6 +276,18 @@
     }
   }
 
+  // 运行状态徽章：文件在、运行时不在时，优先显示加载失败的具体原因
+  function runStateBadge(p) {
+    if (p.active) return '<span class="badge badge-on">运行中</span>';
+    if (p.enabled && p.load_error) {
+      return `<span class="badge badge-warn" title="${esc(p.load_error)}">ⓘ 加载失败</span>`;
+    }
+    if (p.enabled) {
+      return '<span class="badge badge-warn" title="插件线程已退出，可点「重载」再试">⚠ 未运行</span>';
+    }
+    return '<span class="badge badge-off">已停止</span>';
+  }
+
   function updateDonutChart(active, total) {
     const percent = total > 0 ? (active / total * 100) : 0;
     const segment = document.getElementById('donut-active');
@@ -284,6 +299,77 @@
       activeEl.textContent = active;
     }
   }
+
+  // ── 定时任务 ───────────────────────────
+  function shorten(text, max) {
+    if (!text) return '';
+    return text.length > max ? text.slice(0, max) + '…' : text;
+  }
+
+  async function refreshTasks() {
+    const list = document.getElementById('tasks-list');
+    const empty = document.getElementById('tasks-empty');
+    if (!list || !empty) return;
+
+    try {
+      const resp = await fetch(apiUrl('/api/tasks'));
+      const data = await resp.json();
+      const tasks = data.tasks || [];
+
+      const countEl = document.getElementById('tasks-count');
+      if (countEl) countEl.textContent = data.total || 0;
+
+      if (tasks.length === 0) {
+        list.innerHTML = '';
+        empty.style.display = '';
+        return;
+      }
+      empty.style.display = 'none';
+
+      list.innerHTML = tasks.map((t, i) => `
+        <div class="plugin-item" style="animation-delay:${i * 0.05}s">
+          <div class="plugin-info">
+            <div class="plugin-name">${esc(t.name)}</div>
+            <div class="plugin-stats">
+              <span class="stat-badge" title="cron：秒 分 时 日 月 周">⏱ ${esc(t.cron)}</span>
+            </div>
+            <div class="plugin-file" title="${esc(t.payload)}">payload: ${esc(shorten(t.payload, 80)) || '（空）'}</div>
+          </div>
+          <div class="plugin-meta">
+            <button class="btn btn-sm btn-accent" onclick="triggerTask('${esc(t.name)}')" title="立刻向插件发布一次 tick">立即触发</button>
+            <button class="btn btn-sm btn-danger" onclick="cancelTask('${esc(t.name)}')">取消</button>
+          </div>
+        </div>
+      `).join('');
+    } catch (e) {
+      console.error('获取定时任务失败:', e);
+    }
+  }
+
+  window.triggerTask = async function (name) {
+    try {
+      const resp = await fetch(apiUrl(`/api/tasks/${encodeURIComponent(name)}/trigger`), { method: 'POST' });
+      const data = await resp.json();
+      showToast(data.message, data.ok);
+      if (data.ok) refreshTasks();
+    } catch (e) {
+      showToast('触发失败: ' + e.message, false);
+    }
+  };
+
+  window.cancelTask = async function (name) {
+    const ok = await showConfirm('取消定时任务', `确定要取消任务 ${name} 吗？插件将不再收到它的 tick。`);
+    if (!ok) return;
+
+    try {
+      const resp = await fetch(apiUrl(`/api/tasks/${encodeURIComponent(name)}`), { method: 'DELETE' });
+      const data = await resp.json();
+      showToast(data.message, data.ok);
+      if (data.ok) refreshTasks();
+    } catch (e) {
+      showToast('取消失败: ' + e.message, false);
+    }
+  };
 
   // ── 插件商店 ───────────────────────────
   async function refreshStore() {
@@ -306,6 +392,7 @@
       if (storeData.length === 0) {
         list.innerHTML = '';
         empty.style.display = '';
+        refreshUpdateAllButton();
         return;
       }
 
@@ -314,6 +401,7 @@
       storeData.forEach(p => (p.tags || []).forEach(t => allTags.add(t)));
       renderTagFilter(allTags);
       renderStoreList();
+      refreshUpdateAllButton();
 
       // 检查测试版获取状态
       if (showBeta) {
@@ -459,6 +547,60 @@
       `;
     }).join('');
   }
+
+  // 一键更新按钮：只统计已安装且有稳定版更新的插件
+  function refreshUpdateAllButton() {
+    const btn = document.getElementById('update-all-btn');
+    if (!btn) return;
+    const pending = storeData.filter(p => p.installed && p.has_update);
+    if (pending.length === 0) {
+      btn.style.display = 'none';
+      btn.disabled = false;
+      return;
+    }
+    btn.style.display = '';
+    btn.disabled = false;
+    btn.textContent = `⚡ 一键更新 (${pending.length})`;
+  }
+
+  // 把所有已安装插件升到最新稳定版；测试版仍需逐个在版本下拉里确认
+  window.updateAllPlugins = async function () {
+    const pending = storeData.filter(p => p.installed && p.has_update);
+    if (pending.length === 0) {
+      showToast('没有需要更新的插件', true);
+      return;
+    }
+
+    const lines = pending.slice(0, 8).map(p =>
+      `· ${p.name}  v${p.installed_version || '?'} → v${p.latest_version}`
+    );
+    if (pending.length > 8) lines.push(`… 另外 ${pending.length - 8} 个`);
+    const ok = await showConfirm(
+      '一键更新',
+      `将把 ${pending.length} 个插件更新到最新稳定版：\n\n${lines.join('\n')}\n\n测试版不会被自动切换。`
+    );
+    if (!ok) return;
+
+    const btn = document.getElementById('update-all-btn');
+    btn.disabled = true;
+    btn.textContent = '⏳ 更新中...';
+    showDownloadProgress(`批量更新 ${pending.length} 个插件`);
+
+    try {
+      const resp = await fetch(apiUrl('/api/plugins/update-all'), { method: 'POST' });
+      const data = await resp.json();
+      showToast(data.message || '一键更新完成', data.ok);
+      (data.results || []).filter(r => !r.ok).forEach(r => {
+        console.warn('插件更新失败:', r.name, r.message);
+      });
+      refreshInstalled();
+      refreshStore();
+      refreshStatus();
+    } catch (e) {
+      showToast('一键更新失败: ' + e.message, false);
+      refreshUpdateAllButton();
+    }
+  };
 
   // ── 插件操作 ───────────────────────────
   window.togglePlugin = async function (name, enabled) {
@@ -1146,6 +1288,7 @@
 
   function fillConfigForm(config) {
     if (config.napcat) {
+      setVal('cfg-event-source', config.napcat.event_source);
       setVal('cfg-ws-client-host', config.napcat.ws_client_host);
       setVal('cfg-ws-client-port', config.napcat.ws_client_port);
       setVal('cfg-ws-server-host', config.napcat.ws_server_host);
@@ -1191,6 +1334,7 @@
   window.saveConfig = async function () {
     const config = {
       napcat: {
+        event_source: getVal('cfg-event-source'),
         ws_client_host: getVal('cfg-ws-client-host'),
         ws_client_port: parseInt(getVal('cfg-ws-client-port'), 10) || 0,
         ws_server_host: getVal('cfg-ws-server-host'),

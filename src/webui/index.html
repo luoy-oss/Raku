@@ -60,6 +60,7 @@
   <div class="tabs">
     <button class="tab active" data-tab="installed">🧩 已安装</button>
     <button class="tab" data-tab="store">🏪 插件商店</button>
+    <button class="tab" data-tab="tasks">⏰ 定时任务</button>
     <button class="tab" data-tab="config">⚙️ 配置</button>
     <button class="tab" data-tab="mirrors">🌐 镜像</button>
     <button class="tab" data-tab="logs">📜 日志</button>
@@ -80,8 +81,8 @@
       <div class="section-title">📤 上传插件</div>
       <div class="upload-zone" id="upload-zone">
         <div class="icon">📂</div>
-        <div>拖拽 .dll / .so 文件到这里，或点击选择</div>
-        <input type="file" id="upload-input" accept=".dll,.so" multiple hidden>
+        <div>拖拽 .dll / .so / .py / .jar / .js 文件到这里，或点击选择</div>
+        <input type="file" id="upload-input" accept=".dll,.so,.py,.jar,.js" multiple hidden>
       </div>
     </div>
   </div>
@@ -106,12 +107,15 @@
         <div class="tag-filter" id="tag-filter">
           <button class="tag-chip active" data-tag="all">全部</button>
         </div>
-        <div class="beta-toggle">
-          <label class="toggle-label">
-            <input type="checkbox" id="showBetaToggle" onchange="toggleBetaVersions()">
-            <span class="toggle-slider"></span>
-            显示测试版
-          </label>
+        <div class="store-actions">
+          <button class="btn btn-sm btn-update" id="update-all-btn" onclick="updateAllPlugins()" style="display:none;">⚡ 一键更新</button>
+          <div class="beta-toggle">
+            <label class="toggle-label">
+              <input type="checkbox" id="showBetaToggle" onchange="toggleBetaVersions()">
+              <span class="toggle-slider"></span>
+              显示测试版
+            </label>
+          </div>
         </div>
       </div>
     </div>
@@ -130,6 +134,24 @@
     </div>
   </div>
 
+  <!-- Tab: 定时任务 -->
+  <div class="tab-content" id="tab-tasks">
+    <div class="section">
+      <div class="section-title">
+        ⏰ 调度器中的任务
+        <span class="stat-badge" title="当前注册的任务总数">共 <span id="tasks-count">0</span> 个</span>
+      </div>
+      <div id="tasks-list"></div>
+      <div class="empty" id="tasks-empty" style="display:none;">
+        <div class="icon">🕒</div>
+        <div>还没有插件注册定时任务</div>
+      </div>
+      <div class="task-actions">
+        <button class="btn btn-sm btn-accent" onclick="refreshTasks()">刷新</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Tab: 配置 -->
   <div class="tab-content" id="tab-config">
     <div class="section">
@@ -140,6 +162,12 @@
         <!-- Napcat 配置 -->
         <div class="config-group">
           <h3>🔌 Napcat 连接</h3>
+          <label>事件来源
+            <select id="cfg-event-source">
+              <option value="reverse">reverse（反向 WS 接收事件）</option>
+              <option value="forward">forward（消费 API 正向 WS 事件）</option>
+            </select>
+          </label>
           <label>WebSocket 客户端主机
             <input type="text" id="cfg-ws-client-host" placeholder="0.0.0.0">
           </label>

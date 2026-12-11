@@ -429,6 +429,14 @@ body {
   white-space: nowrap;
 }
 
+/* 插件没跑起来的原因：直接显示在条目上，不用再翻日志 */
+.plugin-load-error {
+  margin-top: var(--space-1);
+  font-size: 0.78em;
+  line-height: 1.5;
+  color: #d97706;
+}
+
 .plugin-file {
   font-size: 0.72em;
   color: var(--text-muted);
@@ -532,6 +540,13 @@ body {
   background: var(--danger-bg);
   color: var(--danger);
   border: 1px solid rgba(248, 113, 113, 0.2);
+}
+
+/* 插件文件还在、运行时却没在跑：线程已退出或加载失败，重载即可恢复 */
+.badge-warn {
+  background: var(--warning-bg);
+  color: #d97706;
+  border: 1px solid rgba(251, 191, 36, 0.2);
 }
 
 .badge-ver {
@@ -720,6 +735,13 @@ body {
 
 .store-filter-row .tag-filter {
   margin-bottom: 0;
+}
+
+.store-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
 }
 
 /* ── Beta Toggle ───────────────────────── */
@@ -1686,6 +1708,13 @@ body {
 
 ::-webkit-scrollbar-thumb:hover {
   background: var(--accent-light);
+}
+
+/* ── 定时任务面板 ───────────────────────── */
+.task-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
 }
 
 /* ── Selection Styling ─────────────────── */

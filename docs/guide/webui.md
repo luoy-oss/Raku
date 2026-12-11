@@ -48,6 +48,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 ### 🏪 插件商店
 
 从注册表下载安装插件，支持镜像健康检查和下载进度实时推送。
+商店页还提供「⚡ 一键更新」，一次把已安装插件升到最新稳定版；测试版仍通过单插件版本下拉切换。
 
 ## API 端点
 
@@ -65,6 +66,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 | `/api/plugins/{name}/block` | PUT | 设置阻断开关 | 是 |
 | `/api/registry` | GET | 插件商店列表 | 是 |
 | `/api/plugins/install/{name}` | POST | 从商店安装 | 是 |
+| `/api/plugins/update-all` | POST | 一键更新已安装插件 | 是 |
 | `/api/logs` | GET | 获取日志 | 是 |
 | `/api/config` | GET/PUT | 获取/更新配置 | 是 |
 | `/api/config/raw` | GET/PUT | 原始 TOML | 是 |

@@ -9,9 +9,10 @@ use std::collections::HashMap;
 use std::ffi::CStr;
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
+use std::time::Duration;
 use tracing::{error, info};
 
-use crate::plugin::runtime::PluginRuntime;
+use crate::plugin::runtime::{PluginRuntime, join_thread};
 
 /// QuickJS 插件运行时
 pub struct QuickjsRuntime {
@@ -60,15 +61,11 @@ impl PluginRuntime for QuickjsRuntime {
         }
     }
 
-    fn stop(&mut self) -> Result<(), String> {
-        if let Some(handle) = self.thread_handle.take() {
-            let _ = handle.join();
+    fn stop(&mut self, timeout: Option<Duration>) -> Result<bool, String> {
+        match self.thread_handle.take() {
+            Some(handle) => Ok(join_thread(handle, timeout)),
+            None => Ok(true),
         }
-        Ok(())
-    }
-
-    fn force_stop(&mut self) -> Result<(), String> {
-        self.stop()
     }
 
     fn subscriber_ids(&self) -> &HashMap<String, usize> {

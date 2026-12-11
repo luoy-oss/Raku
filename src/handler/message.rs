@@ -6,7 +6,6 @@ use crate::plugin::dispatch_message;
 
 use tracing::warn;
 
-#[cfg(feature = "napcat")]
 pub fn handle_message(message: Message) -> Result<()> {
     println!("message: {:?}", message);
 

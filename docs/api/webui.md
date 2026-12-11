@@ -32,9 +32,45 @@
 ]
 ```
 
+`active` 是运行时线程是否还在，由宿主每 5 秒的存活巡检对账；`enabled` 是插件文件是否未被禁用
+（没改名成 `.disabled`）。
+
+文件在、运行时不在时，`load_error` 给出**加载阶段**的失败原因（此时省略该字段表示加载成功）：
+
+| `load_error` | 含义 |
+|---|---|
+| 未导出 plugin_main，不是可加载的插件 | 动态库没有入口符号 |
+| 当前构建未启用 python-plugin feature | `.py` 存在，但宿主没编译对应运行时（`java-plugin` / `quickjs-plugin` 同理） |
+| auto_load = false 且未列入 [[plugins.plugins]] | 白名单模式没登记 |
+| 运行时初始化失败: …… | 动态库加载失败、解释器启动失败等，末尾是底层错误 |
+
+`load_error` 存在时 WebUI 显示「ⓘ 加载失败」并就地展示原因；`load_error` 缺省且 `active = false`
+表示线程加载成功后退出，显示「⚠ 未运行」。两者都用 `POST /api/plugins/{name}/reload` 恢复，
+重载成功后 `load_error` 消失。
+
+### GET /api/plugins/stats
+
+获取各插件的运行时统计（消息/通知/元事件/请求次数与响应耗时）。
+
+```json
+[
+  {
+    "name": "example_plugin",
+    "active": true,
+    "message_count": 128,
+    "notice_count": 4,
+    "meta_event_count": 2,
+    "request_count": 0,
+    "avg_response_time_ms": 0.35,
+    "last_response_time_ms": 0.21
+  }
+]
+```
+
 ### POST /api/plugins/upload
 
-上传插件文件（`multipart/form-data`，字段名 `file`）。
+上传插件文件（`multipart/form-data`，字段名 `file`）。接受 `.dll` / `.so` / `.py` / `.jar` / `.js`，
+落盘后需重启宿主（或重新加载）才会进入运行时。
 
 ### DELETE /api/plugins/{name}
 
@@ -51,6 +87,35 @@
 ### POST /api/plugins/{name}/reload
 
 热重载插件（禁用后重新启用）。
+
+### POST /api/plugins/{name}/update?version=xxx
+
+更新已安装插件；`version` 省略时更新到注册表中的最新稳定版，指定 `0.1.0-beta.N` 这类测试版时会按需拉取 release 列表。进度通过 `/api/download-progress` 推送。
+
+### POST /api/plugins/update-all
+
+一键把已安装插件升到注册表里的最新稳定版（测试版仍走单插件 `?version=`）。注册表只拉取一次，
+候选按插件名排序串行更新；单个插件失败不会中断批次，失败原因随结果返回。
+
+```json
+{
+  "ok": true,
+  "message": "一键更新完成：2 个插件已更新",
+  "updated": 2,
+  "skipped": 0,
+  "failed": 0,
+  "results": [
+    { "name": "example_plugin", "ok": true, "message": "插件 example_plugin v0.2.0 更新成功并已加载" }
+  ]
+}
+```
+
+`ok` 表示整批没有失败；`updated` 是实际换版数量，`skipped` 是「已经是该版本」的数量，
+`failed` 是失败数量。没有候选时 `results` 为空。进度仍通过 `/api/download-progress` 推送。
+
+### GET /api/plugins/{name}/beta-releases
+
+获取指定插件在 GitHub 上的预发布版本列表（含 `tag`、`channel`、`assets`、`published_at`）。直连 GitHub API，带 ETag 缓存，无镜像回退。
 
 ### PUT /api/plugins/{name}/priority
 
@@ -81,9 +146,48 @@ data: {"plugin_name":"example","status":"success","message":"安装成功","prog
 
 镜像健康状态。
 
+### PUT /api/mirrors/select
+
+手动指定镜像。请求体：`{"mirror": "https://ghproxy.cc/", "mirror_type": "raw"}`；
+`mirror_type` 取 `raw`（注册表读取）或 `release`（插件下载）。
+传空字符串表示清除手动选择，恢复按延迟自动挑选。
+
 ### GET /api/logs
 
 增量获取日志（`?after=N`）。
+
+### GET /api/tasks
+
+列出 cron 调度器里当前生效的定时任务（任务由插件通过 `luo9_task_miso` 注册）。
+
+```json
+{
+  "tasks": [
+    {
+      "name": "daily_report",
+      "cron": "0 0 9 * * *",
+      "payload": "任意字符串"
+    }
+  ],
+  "total": 1
+}
+```
+
+### POST /api/tasks/{name}/trigger
+
+立即向 `luo9_task` 发布一次 tick，事件格式与到期触发完全一致：
+
+```json
+{ "event": "tick", "task_name": "daily_report", "payload": "任意字符串" }
+```
+
+任务不存在时返回 404。
+
+### DELETE /api/tasks/{name}
+
+取消定时任务（从调度器移除）。任务不存在时返回 404。
+
+同名任务在注册时覆盖旧条目，因此任务名就是任务的主键。
 
 ### GET /api/config/path
 
@@ -104,6 +208,14 @@ data: {"plugin_name":"example","status":"success","message":"安装成功","prog
 ### PUT /api/config/raw
 
 更新原始 TOML 配置文本。
+
+### POST /api/restart
+
+请求进程重启：先向进度通道发送 `status = "restarting"` 事件，再触发宿主重启信号，随后进程自行释放资源并重新初始化。
+
+### GET /api/restart-progress
+
+重启进度 SSE 推送，复用 `/api/download-progress` 的广播通道与事件格式。
 
 ## 错误响应
 

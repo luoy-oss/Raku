@@ -40,13 +40,8 @@ impl PluginHandle {
         self.runtime.is_alive()
     }
 
-    /// 等待插件退出（带超时）
-    pub fn wait_exit(&mut self, _timeout: std::time::Duration) -> bool {
-        self.runtime.stop().is_ok()
-    }
-
-    /// 强制等待插件退出（用于文件删除前）
-    pub fn force_wait_exit(&mut self) -> bool {
-        self.runtime.force_stop().is_ok()
+    /// 等待插件退出：timeout 为 None 时一直等到线程结束，否则最多等这么久
+    pub fn wait_exit(&mut self, timeout: Option<std::time::Duration>) -> bool {
+        self.runtime.stop(timeout).unwrap_or(false)
     }
 }

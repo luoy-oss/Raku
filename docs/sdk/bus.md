@@ -19,6 +19,8 @@ Bus 是洛玖的核心通信机制。所有消息——不管是 QQ 消息、通
 | `luo9_task` | 宿主 → 插件 | 定时任务触发 |
 | `luo9_task_miso` | 插件 → 宿主 | 创建/取消任务 |
 | `luo9_send` | 插件 → 宿主 | 请求发送消息 |
+| `luo9_sent` | 宿主 → 插件 | 发送成功回执（`{"Sent": {...}}`） |
+| `luo9_api_response` | 宿主 → 插件 | NapCat API 查询结果（`{"ApiResponse": {...}}`） |
 | `luo9_version` | 宿主 → 插件 | 版本查询 |
 | `luo9_version_reply` | 插件 → 宿主 | 版本响应 |
 
@@ -58,8 +60,8 @@ match Bus::topic("luo9_message").wait_pop(sub_id) {
 ### 发消息
 
 ```rust
-// 广播给所有订阅者
-Bus::topic("luo9_send").publish(r#"{"action":"send_group_msg","group_id":123,"message":"hello"}"#)?;
+// 广播给所有订阅者。线格式是 SDK 的 SendRequest，action 里再套一层变体名
+Bus::topic("luo9_send").publish(r#"{"action":{"send_group_msg":{"group_id":123,"message":"hello"}}}"#)?;
 
 // 只发给指定的 subscriber
 Bus::topic("luo9_message").publish_to("targeted_msg", &[1, 3, 5])?;
