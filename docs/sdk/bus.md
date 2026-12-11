@@ -19,6 +19,8 @@ Bus 是洛玖的核心通信机制。所有消息——不管是 QQ 消息、通
 | `luo9_task` | 宿主 → 插件 | 定时任务触发 |
 | `luo9_task_miso` | 插件 → 宿主 | 创建/取消任务 |
 | `luo9_send` | 插件 → 宿主 | 请求发送消息 |
+| `luo9_sent` | 宿主 → 插件 | 发送成功回执（`{"Sent": {...}}`） |
+| `luo9_api_response` | 宿主 → 插件 | NapCat API 查询结果（`{"ApiResponse": {...}}`） |
 | `luo9_version` | 宿主 → 插件 | 版本查询 |
 | `luo9_version_reply` | 插件 → 宿主 | 版本响应 |
 

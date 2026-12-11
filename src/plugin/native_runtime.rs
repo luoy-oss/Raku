@@ -43,25 +43,14 @@ impl PluginRuntime for NativeRuntime {
         }
     }
 
-    fn stop(&mut self) -> Result<(), String> {
-        // 1. 取消所有订阅（触发 sentinel，唤醒阻塞的 wait_pop）
+    fn stop(&mut self, timeout: Option<std::time::Duration>) -> Result<bool, String> {
+        // 取消所有订阅（触发 sentinel，唤醒阻塞的 wait_pop）
         self.unsubscribe_all();
 
-        // 2. 等待线程退出（500ms 超时）
-        let exited = self.wait_exit(std::time::Duration::from_millis(500));
-        if !exited {
-            warn!("插件 {} 线程在 500ms 内未退出", self.name);
+        match self.thread_handle.take() {
+            Some(handle) => Ok(super::runtime::join_thread(handle, timeout)),
+            None => Ok(true),
         }
-        Ok(())
-    }
-
-    fn force_stop(&mut self) -> Result<(), String> {
-        self.unsubscribe_all();
-        let exited = self.wait_exit(std::time::Duration::from_secs(5));
-        if !exited {
-            warn!("插件 {} 线程在 5s 内未退出", self.name);
-        }
-        Ok(())
     }
 
     fn subscriber_ids(&self) -> &HashMap<String, usize> {
@@ -123,19 +112,6 @@ impl NativeRuntime {
         });
     }
 
-    /// 等待插件线程退出
-    fn wait_exit(&mut self, timeout: std::time::Duration) -> bool {
-        if let Some(handle) = self.thread_handle.take() {
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = handle.join();
-                let _ = tx.send(());
-            });
-            rx.recv_timeout(timeout).is_ok()
-        } else {
-            true
-        }
-    }
 
     /// 在独立线程中驱动插件的 plugin_main
     fn run_plugin(lib: Arc<Library>, plugin_name: &str, subscriber_ids: HashMap<String, usize>) {

@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
+use std::time::Duration;
 use tracing::{error, info};
 
 #[cfg(unix)]
@@ -14,7 +15,7 @@ use std::sync::OnceLock;
 #[cfg(unix)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::plugin::runtime::PluginRuntime;
+use crate::plugin::runtime::{PluginRuntime, join_thread};
 
 /// 全局一次性初始化 Python 解释器（free-threaded 模式）
 static PYTHON_INIT: std::sync::Once = std::sync::Once::new();
@@ -143,15 +144,11 @@ impl PluginRuntime for PythonRuntime {
         }
     }
 
-    fn stop(&mut self) -> Result<(), String> {
-        if let Some(handle) = self.thread_handle.take() {
-            let _ = handle.join();
+    fn stop(&mut self, timeout: Option<Duration>) -> Result<bool, String> {
+        match self.thread_handle.take() {
+            Some(handle) => Ok(join_thread(handle, timeout)),
+            None => Ok(true),
         }
-        Ok(())
-    }
-
-    fn force_stop(&mut self) -> Result<(), String> {
-        self.stop()
     }
 
     fn subscriber_ids(&self) -> &HashMap<String, usize> {

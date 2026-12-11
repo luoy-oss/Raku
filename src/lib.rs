@@ -220,6 +220,7 @@ impl LNContext {
         manager.clear();
         drop(manager);
 
+        plugin::shutdown_background().await;
         plugin::update_dispatch_list(Vec::new());
         plugin::sender::clear_sender().await;
         if let Some(sender) = self.tx.take() {

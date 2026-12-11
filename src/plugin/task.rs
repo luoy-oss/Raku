@@ -365,7 +365,7 @@ static SCHEDULER_TX: std::sync::OnceLock<mpsc::UnboundedSender<ScheduledTask>> =
     std::sync::OnceLock::new();
 static CANCEL_TX: std::sync::OnceLock<mpsc::UnboundedSender<String>> = std::sync::OnceLock::new();
 
-pub fn start_scheduler() {
+pub fn start_scheduler() -> tokio::task::JoinHandle<()> {
     let (tx, mut rx) = mpsc::unbounded_channel::<ScheduledTask>();
     let (cancel_tx, mut cancel_rx) = mpsc::unbounded_channel::<String>();
     SCHEDULER_TX.set(tx).ok();
@@ -425,7 +425,7 @@ pub fn start_scheduler() {
                 }
             }
         }
-    });
+    })
 }
 
 impl ScheduledTask {
@@ -436,13 +436,14 @@ impl ScheduledTask {
 
 // ── 请求处理 ────────────────────────────────────────────────────
 
-pub fn start_task_receiver() {
-    // 先启动调度器
-    start_scheduler();
-
-    bus::start_topic_receiver(bus::TOPIC_TASK_MISO, |payload| async move {
+/// 启动 cron 调度器与 task 请求接收器，返回可被宿主停止的后台任务
+pub fn start_task_receiver() -> (bus::TopicReceiver, tokio::task::JoinHandle<()>) {
+    // 先启动调度器，再接收请求，避免请求先于调度器到达
+    let scheduler = start_scheduler();
+    let receiver = bus::TopicReceiver::start(bus::TOPIC_TASK_MISO, |payload| async move {
         handle_task(&payload);
     });
+    (receiver, scheduler)
 }
 
 fn handle_task(json: &str) {

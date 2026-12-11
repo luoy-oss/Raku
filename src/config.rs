@@ -223,7 +223,6 @@ impl LNConfig {
         }
     }
 
-    // 修复 receiver_url 和 sender_url 方法
     pub fn receiver_url(&self) -> String {
         format!(
             "ws://{}:{}",

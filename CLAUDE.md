@@ -37,6 +37,7 @@ Napcat ──WebSocket──> Receiver (server :27001)
                      ├── topic: luo9_meta_event
                      ├── topic: luo9_notice
                      ├── topic: luo9_task
+                     ├── topic: luo9_task_miso
                      └── topic: luo9_send ──> plugin/sender.rs ──> Sender (client :23001) ──> Napcat API
                           │
                      插件 (PluginRuntime trait)
@@ -75,24 +76,30 @@ Napcat ──WebSocket──> Receiver (server :27001)
 | `luo9_meta_event` | Host → Plugin | 元事件（心跳/生命周期） |
 | `luo9_notice` | Host → Plugin | 通知事件（好友/群变动等） |
 | `luo9_request` | Host → Plugin | 请求事件（好友请求/群请求） |
-| `luo9_task` | Plugin ↔ Host | 定时任务请求/事件 |
+| `luo9_task` | Host → Plugin | 定时任务触发（tick） |
+| `luo9_task_miso` | Plugin → Host | 定时任务请求（schedule/cancel） |
 | `luo9_send` | Plugin → Host | 消息发送请求 |
+| `luo9_sent` | Host → Plugin | 发送成功回执 |
+| `luo9_version` | Host → Plugin | 插件版本查询 |
+| `luo9_version_reply` | Plugin → Host | 插件版本响应 |
 
 ### Task 协议
 
-插件发布 task 请求到 `luo9_task` topic，宿主接收并调度：
+插件把 task 请求发到 `luo9_task_miso` topic，宿主接收并调度（`luo9_task` 只承载宿主下发的触发事件）：
 
 ```json
 {"action": "schedule", "task_name": "my_task", "cron": "0 */5 * * * *", "payload": "任意数据"}
 ```
 
-宿主内含轻量 cron 调度器，到期后向同一 topic 发布事件：
+取消任务同样走 `luo9_task_miso`：`{"action": "cancel", "task_name": "my_task"}`。
+
+宿主内含轻量 cron 调度器，到期后向 `luo9_task` 发布事件：
 
 ```json
 {"event": "tick", "task_name": "my_task", "payload": "任意数据"}
 ```
 
-插件通过订阅 `luo9_task` 接收事件。区分方式：请求有 `action` 字段，事件有 `event` 字段。
+插件通过订阅 `luo9_task` 接收事件。请求带 `action` 字段，事件带 `event` 字段。
 
 **Cron 表达式**：6 字段格式 `秒 分 时 日 月 周`，每秒检查。支持的特殊字符：
 
@@ -109,7 +116,7 @@ Napcat ──WebSocket──> Receiver (server :27001)
 
 月字段支持 `JAN-DEC`，周字段支持 `SUN-SAT`（0 和 7 都是周日）。
 
-**注意**：插件应在订阅 `luo9_task` **之前**发布 task 请求，否则会通过 latch 机制收到自己的请求。
+**注意**：`luo9_task` 有 latch 机制——topic 上发布过的最后一条消息会被新订阅者立刻收到。插件收 tick 时要按 `task_name` 判断是不是自己关心的任务，不要把 latch 重放的旧 tick 当成新触发。
 
 ### 插件生命周期与热重载
 
@@ -148,11 +155,11 @@ src/
 ├── request/napcat.rs    # RequestType, GroupRequestSubType, Request 定义
 ├── plugin/
 │   ├── mod.rs           # 插件系统入口：initialize(), priority_dispatch_*()
-│   ├── bus.rs           # FFI 总线封装，topic 常量，start_topic_receiver()
+│   ├── bus.rs           # FFI 总线封装，topic 常量，TopicReceiver（可停止的接收循环）
 │   ├── manager.rs       # PluginManager：生命周期管理、启用/禁用/热重载
 │   ├── handle.rs        # PluginHandle：运行时句柄（Box<dyn PluginRuntime>）
 │   ├── loader.rs        # PluginLoader：扫描 .dll/.so/.py/.jar/.js，按类型创建 Runtime
-│   ├── runtime.rs       # PluginRuntime trait：start/stop/is_alive 抽象
+│   ├── runtime.rs       # PluginRuntime trait：start/stop(timeout)/is_alive 抽象
 │   ├── native_runtime.rs # NativeRuntime：DLL/SO 运行时（libloading + plugin_main 线程）
 │   ├── embedded/
 │   │   ├── mod.rs       # 嵌入式运行时模块（feature gated）
@@ -162,7 +169,7 @@ src/
 │   ├── dispatch.rs      # 优先级分发：DISPATCH_LIST + publish_to 定向推送 + 阻断
 │   ├── data.rs          # PluginData 枚举（Message | MetaEvent | Notice | Request）
 │   ├── sender.rs        # luo9_send 接收器，路由发送请求到 Sender
-│   └── task.rs          # luo9_task 接收器 + 6 字段 cron 调度器（支持 ? L W #）
+│   └── task.rs          # luo9_task_miso 请求接收器 + 6 字段 cron 调度器（支持 ? L W #）
 ├── webui/
 │   ├── mod.rs           # WebUI 入口：状态、路由表、鉴权中间件、静态资源
 │   ├── mirrors.rs       # 镜像健康检查、镜像选择、镜像 URL 拼装
@@ -260,10 +267,9 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 ## 技术债务
 
-1. **测试覆盖不均**：宿主侧 39 个单元测试，集中在 webui（20 个）、message/napcat（5 个）、connection/sender（4 个）、plugin/loader（3 个）等；handler 与 plugin/manager 仍无测试
+1. **测试覆盖不均**：宿主侧 42 个单元测试，集中在 webui（20 个）、message/napcat（5 个）、connection/sender（5 个）、plugin/loader（3 个）、plugin/runtime 与 plugin/bus（3 个）等；handler 与 plugin/manager 仍无测试
 2. **错误处理不统一**：三种模式并存——`LNErr`/`Box<dyn Error>`/`String`，应统一为 `LNErr`
-3. **总线循环没有退出分支**：重启有 `RESTART_TX`，停插件有 `LNContext::shutdown()`，但 `plugin/task.rs` 的 cron 调度器与 `plugin/sender.rs` 的接收循环都没有退出路径，进程退出依赖 abort 与进程替换
-4. **无 rustfmt/clippy 配置**：缺乏统一的代码风格约束
+3. **无 rustfmt/clippy 配置**：缺乏统一的代码风格约束
 
 ## FFI 接口约定
 

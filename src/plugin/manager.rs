@@ -129,7 +129,7 @@ impl PluginManager {
     /// 禁用插件（运行时热禁用）
     ///
     /// 1. 取消所有 topic 订阅（触发 sentinel，插件线程退出）
-    /// 2. 等待线程退出（500ms 超时，force=true 时无超时）
+    /// 2. 等待线程退出（普通禁用最多 500ms，force=true 时一直等）
     /// 3. 标记为 inactive
     /// 4. 从 handles 中移除（释放 Runtime，解锁 DLL 文件等资源）
     /// 5. 更新分发列表
@@ -150,18 +150,18 @@ impl PluginManager {
         handle.unsubscribe_all();
 
         // 2. 等待线程退出
-        let exited = if force {
-            // 强制等待，无超时（用于文件删除前）
-            handle.force_wait_exit()
+        let timeout = if force {
+            // 删除/替换插件文件前必须真的等到线程结束
+            None
         } else {
-            // 500ms 超时
-            handle.wait_exit(std::time::Duration::from_millis(500))
+            Some(std::time::Duration::from_millis(500))
         };
+        let exited = handle.wait_exit(timeout);
 
-        if !exited {
-            warn!("插件 {} 线程在 500ms 内未退出，强制标记为 inactive", name);
-        } else {
+        if exited {
             info!("插件 {} 线程已退出", name);
+        } else {
+            warn!("插件 {} 线程未在 500ms 内退出，已标记为 inactive，线程将在后台收尾", name);
         }
 
         // 3. 标记为 inactive
@@ -476,8 +476,3 @@ pub async fn init_global_manager(
     info!("全局插件管理器初始化完成");
 }
 
-/// 获取插件管理器统计信息
-pub async fn get_manager_stats() -> String {
-    let manager = GLOBAL_PLUGIN_MANAGER.lock().await;
-    manager.get_stats()
-}
