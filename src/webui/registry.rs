@@ -53,15 +53,8 @@ pub(crate) async fn api_registry(
             None
         };
 
-        // 判断是否有更新：已安装且已安装版本与最新版本不同
-        let has_update = if installed && !latest_version.is_empty() {
-            match &installed_version {
-                Some(v) => v != &latest_version,
-                None => true, // 没有版本信息，假设有更新
-            }
-        } else {
-            false
-        };
+        // 判断是否有更新：与一键更新共用同一份版本判定
+        let has_update = installed && needs_update(installed_version.as_deref(), &latest_version);
 
         let mut available_plugin = AvailablePlugin {
             name: name.clone(),

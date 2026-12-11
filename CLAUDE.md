@@ -179,6 +179,7 @@ src/
 │   ├── mirrors.rs       # 镜像健康检查、镜像选择、镜像 URL 拼装
 │   ├── registry.rs      # 注册表、GitHub Release、版本解析、下载安装
 │   ├── plugins.rs       # 插件扫描、启停/热重载、上传、删除、优先级与阻断
+│   ├── update.rs        # 换版写路径：单插件更新、一键批量更新、待更新筛选
 │   ├── config_api.rs    # 配置读写与运行日志查询
 │   ├── system.rs        # 下载进度 SSE 与进程重启
 │   ├── tasks.rs         # 定时任务列表、手动触发与取消
@@ -233,6 +234,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 | `/api/plugins/{name}/reload` | POST | 热重载插件（禁用后重新启用） | 是 |
 | `/api/plugins/stats` | GET | 各插件运行时统计（次数与耗时） | 是 |
 | `/api/plugins/{name}/update` | POST | 更新插件到稳定版或指定测试版（`?version=`） | 是 |
+| `/api/plugins/update-all` | POST | 一键更新全部已安装插件到最新稳定版 | 是 |
 | `/api/plugins/{name}/beta-releases` | GET | 插件在 GitHub 上的预发布版本列表 | 是 |
 | `/api/plugins/{name}/priority` | PUT | 设置插件优先级（JSON body: `{priority: N}`） | 是 |
 | `/api/plugins/{name}/block` | PUT | 设置消息阻断开关（JSON body: `{block_enabled: bool}`） | 是 |
@@ -275,7 +277,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 ## 技术债务
 
-1. **测试覆盖不均**：宿主侧 53 个单元测试，集中在 webui（16 个）、message/napcat（5 个）、connection/sender（5 个）、plugin/loader（5 个，命名与失败原因）、plugin/task（3 个）、plugin/manager（4 个，存活巡检、加载失败记录与未加载插件禁用）、plugin/runtime 与 plugin/bus（3 个）等；handler 仍无测试
+1. **测试覆盖不均**：宿主侧 55 个单元测试，集中在 webui（22 个）、message/napcat（5 个）、connection/sender（5 个）、plugin/loader（5 个，命名与失败原因）、plugin/task（3 个）、plugin/manager（4 个，存活巡检、加载失败记录与未加载插件禁用）、plugin/runtime 与 plugin/bus（3 个）等；handler 仍无测试
 2. **错误处理不统一**：三种模式并存——`LNErr`/`Box<dyn Error>`/`String`，应统一为 `LNErr`
 3. **无 rustfmt/clippy 配置**：缺乏统一的代码风格约束
 

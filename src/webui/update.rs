@@ -1,0 +1,315 @@
+//! 插件版本更新的统一写路径：单插件换版、批量一键更新与待更新筛选。
+//!
+//! 下载、禁用旧实例、删除旧文件、按原状态重新加载都收在 `update_installed_plugin`，
+//! HTTP 处理器只负责解析请求与映射错误。批量入口顺序调用同一个函数，避免出现第二套
+//! 换版逻辑。
+
+use super::mirrors::*;
+use super::plugins::*;
+use super::registry::*;
+use super::*;
+use std::collections::HashSet;
+
+/// 已安装版本是否需要换到 `latest`。
+///
+/// 版本号由发布流程保证唯一（稳定版与测试版分别递增），所以字符串不等即视为可更新。
+/// 没有版本记录（手动上传的插件）按可更新处理，交给下载前的「已经是该版本」检查兜底。
+pub(crate) fn needs_update(installed: Option<&str>, latest: &str) -> bool {
+    !latest.is_empty() && installed != Some(latest)
+}
+
+/// 一键更新的候选：注册表里有稳定版、磁盘上已安装、且版本记录与最新稳定版不同。
+///
+/// 只读入参，便于单测；返回按插件名排序，保证批量下载顺序稳定、日志可对照。
+pub(crate) fn select_update_candidates(
+    registry: &Registry,
+    installed_versions: &HashMap<String, String>,
+    installed_names: &HashSet<String>,
+) -> Vec<(String, RegistryVersion)> {
+    let mut candidates: Vec<(String, RegistryVersion)> = registry
+        .plugins
+        .iter()
+        .filter(|(name, _)| installed_names.contains(*name))
+        .filter_map(|(name, plugin)| {
+            let latest = plugin.versions.first()?;
+            needs_update(
+                installed_versions.get(name).map(String::as_str),
+                &latest.version,
+            )
+            .then(|| (name.clone(), latest.clone()))
+        })
+        .collect();
+    candidates.sort_by(|left, right| left.0.cmp(&right.0));
+    candidates
+}
+
+/// 单插件换版的结果。
+pub(crate) enum UpdateOutcome {
+    /// 文件已换到目标版本（加载失败时消息里写明原因）
+    Updated(String),
+    /// 已经是目标版本，没有产生下载
+    Unchanged(String),
+}
+
+/// 单插件换版的失败原因；HTTP 层据此选择状态码，批量层只记录消息。
+pub(crate) enum UpdateError {
+    /// 插件文件不在插件目录里
+    NotInstalled,
+    /// 禁用、下载或落盘失败
+    Failed(String),
+}
+
+/// 把已安装插件换到指定版本。
+///
+/// 这是唯一的换版写路径：启用中的实例先禁用并等待线程退出（释放 DLL 锁），再删旧文件、
+/// 下载新文件，最后按原状态重新加载。直接覆盖正在加载的库是不安全的。
+pub(crate) async fn update_installed_plugin(
+    state: &WebuiState,
+    name: &str,
+    repo: &str,
+    version: &RegistryVersion,
+) -> Result<UpdateOutcome, UpdateError> {
+    let dir = PathBuf::from(&state.plugin_dir);
+    let enabled_path = find_enabled_file(&dir, name);
+    let disabled_path = find_disabled_file(&dir, name);
+    if enabled_path.is_none() && disabled_path.is_none() {
+        return Err(UpdateError::NotInstalled);
+    }
+    let was_enabled = enabled_path.is_some();
+
+    // 版本记录比文件名可靠：文件名里没有版本号
+    let installed_version = load_installed_versions(&state.plugin_dir)
+        .get(name)
+        .cloned();
+    if installed_version.as_deref() == Some(version.version.as_str()) {
+        return Ok(UpdateOutcome::Unchanged(format!(
+            "插件 {name} 已经是 v{}，无需更新",
+            version.version
+        )));
+    }
+
+    info!("正在更新插件: {name} -> v{}", version.version);
+
+    // 启用中的插件先禁用（强制等待线程退出，确保 DLL 解锁）
+    if was_enabled {
+        let mut manager = crate::plugin::GLOBAL_PLUGIN_MANAGER.lock().await;
+        match manager.disable_plugin(name, true).await {
+            Ok(message) => info!("{message}"),
+            Err(error) if !error.contains("已经是禁用状态") => {
+                return Err(UpdateError::Failed(format!("禁用插件失败: {error}")));
+            }
+            Err(error) => warn!("插件 {name} 运行时状态: {error}"),
+        }
+    }
+
+    // 删掉旧文件（启用态是原名，禁用态是 .disabled，两处都清）
+    for path in [enabled_path, disabled_path].into_iter().flatten() {
+        if path.exists()
+            && let Err(error) = fs::remove_file(&path)
+        {
+            warn!("删除旧插件文件失败 {}: {error}", path.display());
+        }
+    }
+
+    let target = download_plugin_version(state, name, repo, version)
+        .await
+        .map_err(UpdateError::Failed)?;
+    info!("插件更新成功: {name} v{}", version.version);
+
+    if !was_enabled {
+        return Ok(UpdateOutcome::Updated(format!(
+            "插件 {name} v{} 更新成功（插件处于禁用状态，未加载）",
+            version.version
+        )));
+    }
+
+    let config_entries = crate::config::LNConfig::load()
+        .map(|config| config.plugins.plugins)
+        .unwrap_or_default();
+    let text = match crate::plugin::enable_plugin(name, &target, &config_entries).await {
+        Ok(message) => {
+            info!("插件 {name} 已重新加载: {message}");
+            format!("插件 {name} v{} 更新成功并已加载", version.version)
+        }
+        Err(error) => {
+            warn!("插件 {name} 更新成功但重新加载失败: {error}");
+            format!(
+                "插件 {name} v{} 更新成功，但重新加载失败: {error}",
+                version.version
+            )
+        }
+    };
+    Ok(UpdateOutcome::Updated(text))
+}
+
+/// 把换版结果推给前端下载进度面板。
+fn announce_progress(state: &WebuiState, plugin_name: &str, status: &str, message: &str) {
+    let _ = state.progress_tx.send(DownloadProgress {
+        plugin_name: plugin_name.to_string(),
+        status: status.to_string(),
+        message: message.to_string(),
+        progress: Some(1.0),
+    });
+}
+
+/// 单插件更新接口（`?version=` 留空 = 最新稳定版；可指定任意测试版）。
+pub(crate) async fn api_plugin_update(
+    State(state): State<Arc<WebuiState>>,
+    Path(name): Path<String>,
+    Query(q): Query<InstallQuery>,
+) -> impl IntoResponse {
+    let available_mirrors =
+        get_available_mirrors(&state.mirror_cache, &state.user_selected_mirror, "raw").await;
+    let registry = match fetch_registry_with_mirrors(&available_mirrors).await {
+        Ok(registry) => registry,
+        Err(error) => {
+            return json_err(StatusCode::BAD_GATEWAY, &format!("获取注册表失败: {error}"))
+                .into_response();
+        }
+    };
+    let Some(plugin) = registry.plugins.get(&name) else {
+        return json_err(StatusCode::NOT_FOUND, &format!("插件 {name} 不在注册表中"))
+            .into_response();
+    };
+    let version = match resolve_plugin_version(&state, plugin, q.version.as_deref()).await {
+        Ok(version) => version,
+        Err(error) => return json_err(StatusCode::NOT_FOUND, &error).into_response(),
+    };
+
+    match update_installed_plugin(&state, &name, &plugin.repo, &version).await {
+        Ok(UpdateOutcome::Updated(message)) => {
+            announce_progress(&state, &name, "success", &message);
+            json_ok(&message).into_response()
+        }
+        Ok(UpdateOutcome::Unchanged(message)) => json_ok(&message).into_response(),
+        Err(UpdateError::NotInstalled) => {
+            json_err(StatusCode::NOT_FOUND, &format!("插件 {name} 未安装")).into_response()
+        }
+        Err(UpdateError::Failed(error)) => {
+            json_err(StatusCode::INTERNAL_SERVER_ERROR, &error).into_response()
+        }
+    }
+}
+
+/// 批量更新中单个插件的结果。
+#[derive(Serialize)]
+pub(crate) struct BatchUpdateItem {
+    name: String,
+    ok: bool,
+    message: String,
+}
+
+/// 批量更新汇总。
+#[derive(Serialize)]
+pub(crate) struct BatchUpdateResponse {
+    ok: bool,
+    message: String,
+    updated: usize,
+    skipped: usize,
+    failed: usize,
+    results: Vec<BatchUpdateItem>,
+}
+
+/// 一键更新：把已安装插件逐个升到注册表里的最新稳定版。
+///
+/// 注册表只拉一次，候选按插件名排序串行下载；单个插件失败只记录结果，不中断批次。
+/// 测试版不在批量范围内——整机切到测试通道需要逐个确认，仍走单插件接口。
+pub(crate) async fn api_plugins_update_all(
+    State(state): State<Arc<WebuiState>>,
+) -> impl IntoResponse {
+    let available_mirrors =
+        get_available_mirrors(&state.mirror_cache, &state.user_selected_mirror, "raw").await;
+    let registry = match fetch_registry_with_mirrors(&available_mirrors).await {
+        Ok(registry) => registry,
+        Err(error) => {
+            return json_err(StatusCode::BAD_GATEWAY, &format!("获取注册表失败: {error}"))
+                .into_response();
+        }
+    };
+
+    let installed_names: HashSet<String> = scan_plugins(&state.plugin_dir)
+        .into_iter()
+        .map(|plugin| plugin.name)
+        .collect();
+    let installed_versions = load_installed_versions(&state.plugin_dir);
+    let candidates = select_update_candidates(&registry, &installed_versions, &installed_names);
+
+    if candidates.is_empty() {
+        return Json(BatchUpdateResponse {
+            ok: true,
+            message: "所有已安装插件都是最新稳定版".to_string(),
+            updated: 0,
+            skipped: 0,
+            failed: 0,
+            results: Vec::new(),
+        })
+        .into_response();
+    }
+
+    info!(
+        "一键更新开始：{} 个插件待更新: {}",
+        candidates.len(),
+        candidates
+            .iter()
+            .map(|(name, version)| format!("{name}→v{}", version.version))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+
+    let mut results = Vec::with_capacity(candidates.len());
+    let mut updated = 0;
+    let mut skipped = 0;
+    let mut failed = 0;
+    for (name, version) in &candidates {
+        let repo = registry.plugins[name].repo.clone();
+        let (ok, message) = match update_installed_plugin(&state, name, &repo, version).await {
+            Ok(UpdateOutcome::Updated(message)) => {
+                updated += 1;
+                (true, message)
+            }
+            Ok(UpdateOutcome::Unchanged(message)) => {
+                skipped += 1;
+                (true, message)
+            }
+            Err(UpdateError::NotInstalled) => {
+                failed += 1;
+                (false, format!("插件 {name} 未安装"))
+            }
+            Err(UpdateError::Failed(error)) => {
+                failed += 1;
+                (false, error)
+            }
+        };
+        if !ok {
+            warn!("一键更新：{} 失败: {}", name, message);
+        }
+        results.push(BatchUpdateItem {
+            name: name.clone(),
+            ok,
+            message,
+        });
+    }
+
+    let message = if failed == 0 {
+        format!("一键更新完成：{updated} 个插件已更新")
+    } else {
+        format!("一键更新完成：{updated} 个插件已更新，{failed} 个失败")
+    };
+    info!("{message}");
+    announce_progress(
+        &state,
+        "全部插件",
+        if failed == 0 { "success" } else { "error" },
+        &message,
+    );
+
+    Json(BatchUpdateResponse {
+        ok: failed == 0,
+        message,
+        updated,
+        skipped,
+        failed,
+        results,
+    })
+    .into_response()
+}

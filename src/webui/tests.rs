@@ -4,7 +4,9 @@ use super::config_api::*;
 use super::mirrors::*;
 use super::plugins::*;
 use super::registry::*;
+use super::update::*;
 use super::*;
+use std::collections::HashSet;
 
 // ── build_mirrored_urls ──────────────────────────────────────
 
@@ -307,3 +309,57 @@ fn config_patch_rejects_wrong_types_and_drops_unknown_fields() {
         crate::config::EventSource::Reverse
     );
 }
+// ── update：一键更新的待更新筛选 ─────────────────────────────
+
+fn registry_plugin(versions: &[&str]) -> RegistryPlugin {
+    RegistryPlugin {
+        description: String::new(),
+        repo: "luo9-bot/example".to_string(),
+        tags: Vec::new(),
+        versions: versions
+            .iter()
+            .map(|version| RegistryVersion {
+                version: version.to_string(),
+                tag: format!("v{version}"),
+                sdk_version: String::new(),
+                assets: HashMap::new(),
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn test_needs_update_版本记录缺失视为可更新() {
+    assert!(needs_update(None, "1.0.0"));
+    assert!(!needs_update(Some("1.0.0"), "1.0.0"));
+    assert!(needs_update(Some("0.9.0"), "1.0.0"));
+    // 注册表没有版本号时不产生候选
+    assert!(!needs_update(Some("1.0.0"), ""));
+}
+
+#[test]
+fn test_select_update_candidates_只收已安装且落后的插件() {
+    let mut plugins = HashMap::new();
+    plugins.insert("alpha".to_string(), registry_plugin(&["1.1.0"]));
+    plugins.insert("beta".to_string(), registry_plugin(&["0.3.0-beta.1"]));
+    plugins.insert("gamma".to_string(), registry_plugin(&["2.0.0", "1.9.0"]));
+    plugins.insert("no_version".to_string(), registry_plugin(&[]));
+    let registry = Registry { plugins };
+
+    let mut installed_versions = HashMap::new();
+    installed_versions.insert("alpha".to_string(), "1.0.0".to_string());
+    installed_versions.insert("beta".to_string(), "0.3.0-beta.1".to_string());
+    installed_versions.insert("gamma".to_string(), "1.9.0".to_string());
+    let installed_names: HashSet<String> = ["alpha", "beta", "gamma", "delta"]
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+
+    let candidates = select_update_candidates(&registry, &installed_versions, &installed_names);
+    let names: Vec<&str> = candidates.iter().map(|(name, _)| name.as_str()).collect();
+    // delta 不在注册表、beta 已是最新、no_version 没有版本号，都不进候选
+    assert_eq!(names, vec!["alpha", "gamma"]);
+    assert_eq!(candidates[0].1.version, "1.1.0");
+    assert_eq!(candidates[1].1.version, "2.0.0");
+}
+

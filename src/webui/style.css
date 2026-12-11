@@ -737,6 +737,13 @@ body {
   margin-bottom: 0;
 }
 
+.store-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
 /* ── Beta Toggle ───────────────────────── */
 .beta-toggle {
   display: inline-flex;

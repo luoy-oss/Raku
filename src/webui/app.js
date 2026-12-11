@@ -392,6 +392,7 @@
       if (storeData.length === 0) {
         list.innerHTML = '';
         empty.style.display = '';
+        refreshUpdateAllButton();
         return;
       }
 
@@ -400,6 +401,7 @@
       storeData.forEach(p => (p.tags || []).forEach(t => allTags.add(t)));
       renderTagFilter(allTags);
       renderStoreList();
+      refreshUpdateAllButton();
 
       // 检查测试版获取状态
       if (showBeta) {
@@ -545,6 +547,60 @@
       `;
     }).join('');
   }
+
+  // 一键更新按钮：只统计已安装且有稳定版更新的插件
+  function refreshUpdateAllButton() {
+    const btn = document.getElementById('update-all-btn');
+    if (!btn) return;
+    const pending = storeData.filter(p => p.installed && p.has_update);
+    if (pending.length === 0) {
+      btn.style.display = 'none';
+      btn.disabled = false;
+      return;
+    }
+    btn.style.display = '';
+    btn.disabled = false;
+    btn.textContent = `⚡ 一键更新 (${pending.length})`;
+  }
+
+  // 把所有已安装插件升到最新稳定版；测试版仍需逐个在版本下拉里确认
+  window.updateAllPlugins = async function () {
+    const pending = storeData.filter(p => p.installed && p.has_update);
+    if (pending.length === 0) {
+      showToast('没有需要更新的插件', true);
+      return;
+    }
+
+    const lines = pending.slice(0, 8).map(p =>
+      `· ${p.name}  v${p.installed_version || '?'} → v${p.latest_version}`
+    );
+    if (pending.length > 8) lines.push(`… 另外 ${pending.length - 8} 个`);
+    const ok = await showConfirm(
+      '一键更新',
+      `将把 ${pending.length} 个插件更新到最新稳定版：\n\n${lines.join('\n')}\n\n测试版不会被自动切换。`
+    );
+    if (!ok) return;
+
+    const btn = document.getElementById('update-all-btn');
+    btn.disabled = true;
+    btn.textContent = '⏳ 更新中...';
+    showDownloadProgress(`批量更新 ${pending.length} 个插件`);
+
+    try {
+      const resp = await fetch(apiUrl('/api/plugins/update-all'), { method: 'POST' });
+      const data = await resp.json();
+      showToast(data.message || '一键更新完成', data.ok);
+      (data.results || []).filter(r => !r.ok).forEach(r => {
+        console.warn('插件更新失败:', r.name, r.message);
+      });
+      refreshInstalled();
+      refreshStore();
+      refreshStatus();
+    } catch (e) {
+      showToast('一键更新失败: ' + e.message, false);
+      refreshUpdateAllButton();
+    }
+  };
 
   // ── 插件操作 ───────────────────────────
   window.togglePlugin = async function (name, enabled) {

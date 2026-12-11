@@ -92,6 +92,27 @@
 
 更新已安装插件；`version` 省略时更新到注册表中的最新稳定版，指定 `0.1.0-beta.N` 这类测试版时会按需拉取 release 列表。进度通过 `/api/download-progress` 推送。
 
+### POST /api/plugins/update-all
+
+一键把已安装插件升到注册表里的最新稳定版（测试版仍走单插件 `?version=`）。注册表只拉取一次，
+候选按插件名排序串行更新；单个插件失败不会中断批次，失败原因随结果返回。
+
+```json
+{
+  "ok": true,
+  "message": "一键更新完成：2 个插件已更新",
+  "updated": 2,
+  "skipped": 0,
+  "failed": 0,
+  "results": [
+    { "name": "example_plugin", "ok": true, "message": "插件 example_plugin v0.2.0 更新成功并已加载" }
+  ]
+}
+```
+
+`ok` 表示整批没有失败；`updated` 是实际换版数量，`skipped` 是「已经是该版本」的数量，
+`failed` 是失败数量。没有候选时 `results` 为空。进度仍通过 `/api/download-progress` 推送。
+
 ### GET /api/plugins/{name}/beta-releases
 
 获取指定插件在 GitHub 上的预发布版本列表（含 `tag`、`channel`、`assets`、`published_at`）。直连 GitHub API，带 ETag 缓存，无镜像回退。

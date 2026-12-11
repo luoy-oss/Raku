@@ -8,6 +8,7 @@ mod plugins;
 mod registry;
 mod system;
 mod tasks;
+mod update;
 #[cfg(test)]
 mod tests;
 
@@ -41,6 +42,7 @@ use self::plugins::*;
 use self::registry::*;
 use self::system::*;
 use self::tasks::*;
+use self::update::*;
 
 /// HTTP 请求超时时间
 const HTTP_TIMEOUT_SECS: u64 = 10;
@@ -394,6 +396,7 @@ pub async fn start(
         .route("/api/plugins/{name}/disable", post(api_plugin_disable))
         .route("/api/plugins/{name}/reload", post(api_plugin_reload))
         .route("/api/plugins/{name}/update", post(api_plugin_update))
+        .route("/api/plugins/update-all", post(api_plugins_update_all))
         .route("/api/plugins/{name}/priority", put(api_plugin_priority))
         .route("/api/plugins/{name}/block", put(api_plugin_block))
         .route(
