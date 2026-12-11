@@ -169,7 +169,7 @@ src/
 │   ├── dispatch.rs      # 优先级分发：DISPATCH_LIST + publish_to 定向推送 + 阻断
 │   ├── data.rs          # PluginData 枚举（Message | MetaEvent | Notice | Request）
 │   ├── sender.rs        # luo9_send 接收器，路由发送请求到 Sender
-│   └── task.rs          # luo9_task_miso 请求接收器 + 6 字段 cron 调度器（支持 ? L W #）
+│   └── task.rs          # luo9_task_miso 请求接收器 + 6 字段 cron 调度器（支持 ? L W #）+ TaskRegistry
 ├── webui/
 │   ├── mod.rs           # WebUI 入口：状态、路由表、鉴权中间件、静态资源
 │   ├── mirrors.rs       # 镜像健康检查、镜像选择、镜像 URL 拼装
@@ -177,6 +177,7 @@ src/
 │   ├── plugins.rs       # 插件扫描、启停/热重载、上传、删除、优先级与阻断
 │   ├── config_api.rs    # 配置读写与运行日志查询
 │   ├── system.rs        # 下载进度 SSE 与进程重启
+│   ├── tasks.rs         # 定时任务列表、手动触发与取消
 │   ├── tests.rs         # WebUI 单元测试
 │   ├── index.html       # WebUI 主页面
 │   ├── style.css        # 可爱风格样式（粉彩配色 + 动效）
@@ -234,6 +235,9 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 | `/api/plugins/install/{name}` | POST | 从注册表下载安装插件 | 是 |
 | `/api/registry` | GET | 获取可用插件列表（含 tags、sdk_version） | 是 |
 | `/api/logs` | GET | 增量获取日志（`?after=N`） | 是 |
+| `/api/tasks` | GET | 调度器中的定时任务列表 | 是 |
+| `/api/tasks/{name}/trigger` | POST | 立即触发一次定时任务 | 是 |
+| `/api/tasks/{name}` | DELETE | 取消定时任务 | 是 |
 | `/api/config/path` | GET | 当前使用的配置文件路径 | 是 |
 | `/api/config` | GET | 获取当前配置（JSON 格式） | 是 |
 | `/api/config` | PUT | 更新配置（JSON body 合并更新） | 是 |

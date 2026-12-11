@@ -1688,6 +1688,13 @@ body {
   background: var(--accent-light);
 }
 
+/* ── 定时任务面板 ───────────────────────── */
+.task-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+
 /* ── Selection Styling ─────────────────── */
 ::selection {
   background: var(--accent-light);

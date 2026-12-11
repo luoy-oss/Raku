@@ -106,6 +106,8 @@
         if (btn.dataset.tab === 'config') refreshConfig();
         // 切换到镜像时加载
         if (btn.dataset.tab === 'mirrors') refreshMirrors();
+        // 切换到定时任务时加载
+        if (btn.dataset.tab === 'tasks') refreshTasks();
       });
     });
   }
@@ -284,6 +286,77 @@
       activeEl.textContent = active;
     }
   }
+
+  // ── 定时任务 ───────────────────────────
+  function shorten(text, max) {
+    if (!text) return '';
+    return text.length > max ? text.slice(0, max) + '…' : text;
+  }
+
+  async function refreshTasks() {
+    const list = document.getElementById('tasks-list');
+    const empty = document.getElementById('tasks-empty');
+    if (!list || !empty) return;
+
+    try {
+      const resp = await fetch(apiUrl('/api/tasks'));
+      const data = await resp.json();
+      const tasks = data.tasks || [];
+
+      const countEl = document.getElementById('tasks-count');
+      if (countEl) countEl.textContent = data.total || 0;
+
+      if (tasks.length === 0) {
+        list.innerHTML = '';
+        empty.style.display = '';
+        return;
+      }
+      empty.style.display = 'none';
+
+      list.innerHTML = tasks.map((t, i) => `
+        <div class="plugin-item" style="animation-delay:${i * 0.05}s">
+          <div class="plugin-info">
+            <div class="plugin-name">${esc(t.name)}</div>
+            <div class="plugin-stats">
+              <span class="stat-badge" title="cron：秒 分 时 日 月 周">⏱ ${esc(t.cron)}</span>
+            </div>
+            <div class="plugin-file" title="${esc(t.payload)}">payload: ${esc(shorten(t.payload, 80)) || '（空）'}</div>
+          </div>
+          <div class="plugin-meta">
+            <button class="btn btn-sm btn-accent" onclick="triggerTask('${esc(t.name)}')" title="立刻向插件发布一次 tick">立即触发</button>
+            <button class="btn btn-sm btn-danger" onclick="cancelTask('${esc(t.name)}')">取消</button>
+          </div>
+        </div>
+      `).join('');
+    } catch (e) {
+      console.error('获取定时任务失败:', e);
+    }
+  }
+
+  window.triggerTask = async function (name) {
+    try {
+      const resp = await fetch(apiUrl(`/api/tasks/${encodeURIComponent(name)}/trigger`), { method: 'POST' });
+      const data = await resp.json();
+      showToast(data.message, data.ok);
+      if (data.ok) refreshTasks();
+    } catch (e) {
+      showToast('触发失败: ' + e.message, false);
+    }
+  };
+
+  window.cancelTask = async function (name) {
+    const ok = await showConfirm('取消定时任务', `确定要取消任务 ${name} 吗？插件将不再收到它的 tick。`);
+    if (!ok) return;
+
+    try {
+      const resp = await fetch(apiUrl(`/api/tasks/${encodeURIComponent(name)}`), { method: 'DELETE' });
+      const data = await resp.json();
+      showToast(data.message, data.ok);
+      if (data.ok) refreshTasks();
+    } catch (e) {
+      showToast('取消失败: ' + e.message, false);
+    }
+  };
 
   // ── 插件商店 ───────────────────────────
   async function refreshStore() {

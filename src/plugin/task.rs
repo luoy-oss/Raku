@@ -352,6 +352,7 @@ fn nth_weekday(year: i32, month: u32, weekday: u32, n: u32) -> Option<u32> {
 
 // ── 调度任务 ───────────────────────────────────────────────────
 
+/// 调度器里的一条任务。`cron` 是解析结果，`cron_raw` 保留插件原始写法用于展示。
 struct ScheduledTask {
     name: String,
     cron: CronExpr,
@@ -359,20 +360,144 @@ struct ScheduledTask {
     payload: String,
 }
 
+impl ScheduledTask {
+    /// 发布一次 tick 事件；到期触发与手动触发共用这一条路径
+    fn publish_tick(&self) {
+        info!("[task] 定时任务触发: name={}", self.name);
+        let event = serde_json::json!({
+            "event": "tick",
+            "task_name": self.name,
+            "payload": self.payload,
+        });
+        if let Err(e) = bus::Bus::topic(bus::TOPIC_TASK).publish(&event.to_string()) {
+            error!("[task] 发布事件失败: {:?}", e);
+        }
+    }
+}
+
+/// WebUI 的只读任务视图：不带解析后的 cron 结构
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TaskSnapshot {
+    pub name: String,
+    pub cron: String,
+    pub payload: String,
+}
+
+/// 调度器的任务表。写入者只有调度器线程（持写锁），其余模块只读快照。
+#[derive(Default)]
+struct TaskRegistry {
+    tasks: Vec<ScheduledTask>,
+}
+
+impl TaskRegistry {
+    /// 注册任务：任务名是主键，同名任务替换旧条目而不是追加，
+    /// 否则插件重载后重新注册会让同一个任务被触发两次
+    fn schedule(&mut self, task: ScheduledTask) -> bool {
+        match self.tasks.iter_mut().find(|slot| slot.name == task.name) {
+            Some(slot) => {
+                *slot = task;
+                false
+            }
+            None => {
+                self.tasks.push(task);
+                true
+            }
+        }
+    }
+
+    /// 取消任务，返回是否真的删掉了
+    fn cancel(&mut self, name: &str) -> bool {
+        let before = self.tasks.len();
+        self.tasks.retain(|task| task.name != name);
+        self.tasks.len() != before
+    }
+
+    fn find(&self, name: &str) -> Option<&ScheduledTask> {
+        self.tasks.iter().find(|task| task.name == name)
+    }
+
+    /// 当前时刻到期的任务
+    fn due(&self, time: &CronTime) -> Vec<&ScheduledTask> {
+        self.tasks
+            .iter()
+            .filter(|task| task.cron.matches(time))
+            .collect()
+    }
+
+    fn snapshot(&self) -> Vec<TaskSnapshot> {
+        self.tasks
+            .iter()
+            .map(|task| TaskSnapshot {
+                name: task.name.clone(),
+                cron: task.cron_raw.clone(),
+                payload: task.payload.clone(),
+            })
+            .collect()
+    }
+
+    fn clear(&mut self) {
+        self.tasks.clear();
+    }
+}
+
 // ── 全局调度器 ──────────────────────────────────────────────────
 
-static SCHEDULER_TX: std::sync::OnceLock<mpsc::UnboundedSender<ScheduledTask>> =
+/// 调度器命令：注册、取消、手动触发都回到调度器线程执行
+enum TaskCommand {
+    /// 三个变体都装箱，命令通道按固定的小指针传输，不受任务结构大小影响
+    Schedule(Box<ScheduledTask>),
+    Cancel(Box<str>),
+    Trigger(Box<str>),
+}
+
+/// 命令通道：进程内重启会重建调度器，因此 sender 必须可替换
+static TASK_COMMAND_TX: std::sync::OnceLock<std::sync::Mutex<mpsc::UnboundedSender<TaskCommand>>> =
     std::sync::OnceLock::new();
-static CANCEL_TX: std::sync::OnceLock<mpsc::UnboundedSender<String>> = std::sync::OnceLock::new();
+
+/// 任务表：进程内只有一份，重启时清空后由插件重新注册
+static TASK_REGISTRY: std::sync::OnceLock<std::sync::RwLock<TaskRegistry>> =
+    std::sync::OnceLock::new();
+
+/// 取任务表；调度器尚未启动时为 None
+fn registry() -> Option<&'static std::sync::RwLock<TaskRegistry>> {
+    TASK_REGISTRY.get()
+}
+
+/// 向调度器投递命令
+fn enqueue(command: TaskCommand) -> bool {
+    let Some(channel) = TASK_COMMAND_TX.get() else {
+        error!("[task] 调度器未初始化，命令被丢弃");
+        return false;
+    };
+    let sender = match channel.lock() {
+        Ok(sender) => sender,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    match sender.send(command) {
+        Ok(()) => true,
+        Err(e) => {
+            error!("[task] 发送命令到调度器失败: {}", e);
+            false
+        }
+    }
+}
 
 pub fn start_scheduler() -> tokio::task::JoinHandle<()> {
-    let (tx, mut rx) = mpsc::unbounded_channel::<ScheduledTask>();
-    let (cancel_tx, mut cancel_rx) = mpsc::unbounded_channel::<String>();
-    SCHEDULER_TX.set(tx).ok();
-    CANCEL_TX.set(cancel_tx).ok();
+    let (tx, mut rx) = mpsc::unbounded_channel::<TaskCommand>();
+
+    // 重启时替换命令通道、清空上一轮任务，保证同一时刻只有一份任务表
+    let channel = TASK_COMMAND_TX.get_or_init(|| std::sync::Mutex::new(tx.clone()));
+    match channel.lock() {
+        Ok(mut sender) => *sender = tx,
+        Err(poisoned) => *poisoned.into_inner() = tx,
+    }
+    let task_table = TASK_REGISTRY.get_or_init(|| std::sync::RwLock::new(TaskRegistry::default()));
+    match task_table.write() {
+        Ok(mut tasks) => tasks.clear(),
+        Err(poisoned) => poisoned.into_inner().clear(),
+    }
 
     tokio::spawn(async move {
-        let mut tasks: Vec<ScheduledTask> = Vec::new();
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -380,22 +505,8 @@ pub fn start_scheduler() -> tokio::task::JoinHandle<()> {
 
         loop {
             tokio::select! {
-                // 接收新任务
-                Some(task) = rx.recv() => {
-                    info!("[task] 添加定时任务: name={}, cron={}", task.name, task.cron_str());
-                    tasks.push(task);
-                }
-                // 取消任务
-                Some(name) = cancel_rx.recv() => {
-                    let before = tasks.len();
-                    tasks.retain(|t| t.name != name);
-                    if tasks.len() < before {
-                        info!("[task] 已取消定时任务: name={}", name);
-                    } else {
-                        warn!("[task] 取消任务失败（未找到）: name={}", name);
-                    }
-                }
-                // 每秒检查
+                Some(command) = rx.recv() => apply_command(command),
+                // 每秒检查到期任务
                 _ = interval.tick() => {
                     let now = chrono::Local::now();
                     let time = CronTime {
@@ -407,31 +518,84 @@ pub fn start_scheduler() -> tokio::task::JoinHandle<()> {
                         weekday: now.weekday().num_days_from_sunday(),
                         year: now.year(),
                     };
-
-                    tasks
-                        .iter()
-                        .filter(|task| task.cron.matches(&time))
-                        .for_each(|task| {
-                            info!("[task] 定时任务触发: name={}", task.name);
-                            let event = serde_json::json!({
-                                "event": "tick",
-                                "task_name": task.name,
-                                "payload": task.payload,
-                            });
-                            if let Err(e) = bus::Bus::topic(bus::TOPIC_TASK).publish(&event.to_string()) {
-                                error!("[task] 发布事件失败: {:?}", e);
-                            }
-                        });
+                    with_registry_read(|tasks| {
+                        tasks.due(&time).into_iter().for_each(|task| task.publish_tick());
+                    });
                 }
             }
         }
     })
 }
 
-impl ScheduledTask {
-    fn cron_str(&self) -> &str {
-        &self.cron_raw
+/// 在调度器线程里执行命令：任务表因此只有一个写入者
+fn apply_command(command: TaskCommand) {
+    let Some(task_table) = registry() else {
+        error!("[task] 任务表未初始化，命令被丢弃");
+        return;
+    };
+    let mut tasks = match task_table.write() {
+        Ok(tasks) => tasks,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+
+    match command {
+        TaskCommand::Schedule(task) => {
+            let task = *task;
+            let name = task.name.clone();
+            let cron = task.cron_raw.clone();
+            if tasks.schedule(task) {
+                info!("[task] 添加定时任务: name={}, cron={}", name, cron);
+            } else {
+                info!("[task] 覆盖同名定时任务: name={}, cron={}", name, cron);
+            }
+        }
+        TaskCommand::Cancel(name) => {
+            if tasks.cancel(&name) {
+                info!("[task] 已取消定时任务: name={}", name);
+            } else {
+                warn!("[task] 取消任务失败（未找到）: name={}", name);
+            }
+        }
+        TaskCommand::Trigger(name) => match tasks.find(&name) {
+            Some(task) => task.publish_tick(),
+            None => warn!("[task] 手动触发失败（未找到）: name={}", name),
+        },
     }
+}
+
+/// 只读访问任务表；锁中毒时继续用，观测性数据不该把调度拖停
+fn with_registry_read<R>(visit: impl FnOnce(&TaskRegistry) -> R) -> Option<R> {
+    let task_table = registry()?;
+    let tasks = match task_table.read() {
+        Ok(tasks) => tasks,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    Some(visit(&tasks))
+}
+
+/// 当前调度器里的任务快照；调度器尚未启动时返回空列表
+pub fn task_snapshots() -> Vec<TaskSnapshot> {
+    with_registry_read(TaskRegistry::snapshot).unwrap_or_default()
+}
+
+/// 手动触发一次任务；任务不存在时返回 false
+pub fn trigger_task(name: &str) -> bool {
+    if !task_exists(name) {
+        return false;
+    }
+    enqueue(TaskCommand::Trigger(name.into()))
+}
+
+/// 取消任务；任务不存在时返回 false
+pub fn cancel_task(name: &str) -> bool {
+    if !task_exists(name) {
+        return false;
+    }
+    enqueue(TaskCommand::Cancel(name.into()))
+}
+
+fn task_exists(name: &str) -> bool {
+    with_registry_read(|tasks| tasks.find(name).is_some()).unwrap_or(false)
 }
 
 // ── 请求处理 ────────────────────────────────────────────────────
@@ -465,20 +629,12 @@ fn handle_task(json: &str) {
                 return;
             };
 
-            let task = ScheduledTask {
-                name: name.clone(),
+            enqueue(TaskCommand::Schedule(Box::new(ScheduledTask {
+                name,
                 cron,
                 cron_raw,
                 payload,
-            };
-
-            if let Some(tx) = SCHEDULER_TX.get() {
-                if let Err(e) = tx.send(task) {
-                    error!("[task] 发送任务到调度器失败: {}", e);
-                }
-            } else {
-                error!("[task] 调度器未初始化");
-            }
+            })));
         }
         "cancel" => {
             let name = req["task_name"].as_str().unwrap_or("").to_string();
@@ -486,11 +642,7 @@ fn handle_task(json: &str) {
                 warn!("[task] cancel 缺少 task_name");
                 return;
             }
-            if let Some(tx) = CANCEL_TX.get()
-                && let Err(e) = tx.send(name)
-            {
-                error!("[task] 发送取消请求失败: {}", e);
-            }
+            enqueue(TaskCommand::Cancel(name.into()));
         }
         "tick" => {
             // 事件来自调度器，插件端处理，宿主忽略
@@ -498,5 +650,86 @@ fn handle_task(json: &str) {
         _ => {
             debug!("[task] 未知 action: {}", action);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 构造一条测试任务：cron 用「每秒」或「整分」两种表达式
+    fn task(name: &str, cron: &str) -> ScheduledTask {
+        ScheduledTask {
+            name: name.to_string(),
+            cron: CronExpr::parse(cron).expect("测试用 cron 表达式应可解析"),
+            cron_raw: cron.to_string(),
+            payload: format!("{}-payload", name),
+        }
+    }
+
+    fn at(second: u32) -> CronTime {
+        CronTime {
+            second,
+            minute: 30,
+            hour: 9,
+            day: 11,
+            month: 12,
+            weekday: 5,
+            year: 2026,
+        }
+    }
+
+    /// 同名任务必须覆盖而不是追加，否则重载过的插件会收到两次 tick
+    #[test]
+    fn schedule_replaces_same_name() {
+        let mut registry = TaskRegistry::default();
+        assert!(registry.schedule(task("alpha", "* * * * * *")));
+        assert!(registry.schedule(task("beta", "* * * * * *")));
+        assert!(
+            !registry.schedule(task("alpha", "0 * * * * *")),
+            "同名任务应被覆盖，登记结果返回 false"
+        );
+
+        let snapshot = registry.snapshot();
+        assert_eq!(snapshot.len(), 2);
+        assert_eq!(snapshot[0].name, "alpha");
+        assert_eq!(snapshot[0].cron, "0 * * * * *", "快照应反映覆盖后的 cron");
+    }
+
+    /// 取消按名字删除，重复取消返回 false
+    #[test]
+    fn cancel_removes_only_the_named_task() {
+        let mut registry = TaskRegistry::default();
+        registry.schedule(task("alpha", "* * * * * *"));
+        registry.schedule(task("beta", "* * * * * *"));
+
+        assert!(registry.cancel("alpha"));
+        assert!(!registry.cancel("alpha"), "重复取消应返回 false");
+
+        let snapshot = registry.snapshot();
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].name, "beta");
+    }
+
+    /// 到期判定走 cron 解析结果，快照保持注册顺序
+    #[test]
+    fn due_matches_cron_in_registration_order() {
+        let mut registry = TaskRegistry::default();
+        registry.schedule(task("every_second", "* * * * * *"));
+        registry.schedule(task("top_of_minute", "0 * * * * *"));
+
+        let due_names = |registry: &TaskRegistry, time: &CronTime| -> Vec<String> {
+            registry
+                .due(time)
+                .iter()
+                .map(|task| task.name.clone())
+                .collect()
+        };
+
+        assert_eq!(
+            due_names(&registry, &at(0)),
+            vec!["every_second", "top_of_minute"]
+        );
+        assert_eq!(due_names(&registry, &at(1)), vec!["every_second"]);
     }
 }

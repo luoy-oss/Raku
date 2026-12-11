@@ -118,6 +118,39 @@ data: {"plugin_name":"example","status":"success","message":"安装成功","prog
 
 增量获取日志（`?after=N`）。
 
+### GET /api/tasks
+
+列出 cron 调度器里当前生效的定时任务（任务由插件通过 `luo9_task_miso` 注册）。
+
+```json
+{
+  "tasks": [
+    {
+      "name": "daily_report",
+      "cron": "0 0 9 * * *",
+      "payload": "任意字符串"
+    }
+  ],
+  "total": 1
+}
+```
+
+### POST /api/tasks/{name}/trigger
+
+立即向 `luo9_task` 发布一次 tick，事件格式与到期触发完全一致：
+
+```json
+{ "event": "tick", "task_name": "daily_report", "payload": "任意字符串" }
+```
+
+任务不存在时返回 404。
+
+### DELETE /api/tasks/{name}
+
+取消定时任务（从调度器移除）。任务不存在时返回 404。
+
+同名任务在注册时覆盖旧条目，因此任务名就是任务的主键。
+
 ### GET /api/config/path
 
 当前使用的配置文件路径。

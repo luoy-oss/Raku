@@ -60,6 +60,7 @@
   <div class="tabs">
     <button class="tab active" data-tab="installed">🧩 已安装</button>
     <button class="tab" data-tab="store">🏪 插件商店</button>
+    <button class="tab" data-tab="tasks">⏰ 定时任务</button>
     <button class="tab" data-tab="config">⚙️ 配置</button>
     <button class="tab" data-tab="mirrors">🌐 镜像</button>
     <button class="tab" data-tab="logs">📜 日志</button>
@@ -126,6 +127,24 @@
       <div class="empty" id="store-loading">
         <div class="icon">⏳</div>
         <div>正在加载注册表...</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tab: 定时任务 -->
+  <div class="tab-content" id="tab-tasks">
+    <div class="section">
+      <div class="section-title">
+        ⏰ 调度器中的任务
+        <span class="stat-badge" title="当前注册的任务总数">共 <span id="tasks-count">0</span> 个</span>
+      </div>
+      <div id="tasks-list"></div>
+      <div class="empty" id="tasks-empty" style="display:none;">
+        <div class="icon">🕒</div>
+        <div>还没有插件注册定时任务</div>
+      </div>
+      <div class="task-actions">
+        <button class="btn btn-sm btn-accent" onclick="refreshTasks()">刷新</button>
       </div>
     </div>
   </div>

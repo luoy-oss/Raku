@@ -7,6 +7,7 @@ mod mirrors;
 mod plugins;
 mod registry;
 mod system;
+mod tasks;
 #[cfg(test)]
 mod tests;
 
@@ -39,6 +40,7 @@ use self::mirrors::*;
 use self::plugins::*;
 use self::registry::*;
 use self::system::*;
+use self::tasks::*;
 
 /// HTTP 请求超时时间
 const HTTP_TIMEOUT_SECS: u64 = 10;
@@ -398,6 +400,9 @@ pub async fn start(
         .route("/api/plugins/install/{name}", post(api_plugin_install))
         .route("/api/registry", get(api_registry))
         .route("/api/logs", get(api_logs))
+        .route("/api/tasks", get(api_tasks))
+        .route("/api/tasks/{name}/trigger", post(api_task_trigger))
+        .route("/api/tasks/{name}", delete(api_task_cancel))
         .route("/api/config/path", get(api_config_path))
         .route("/api/config", get(api_config_get).put(api_config_put))
         .route(
