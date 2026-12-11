@@ -7,7 +7,7 @@ use tracing::{error, info, warn};
 
 use super::dispatch::update_dispatch_list;
 use super::handle::PluginHandle;
-use super::loader::load_single_plugin;
+use super::loader::{LoadFailure, load_single_plugin};
 
 /// 插件性能统计
 #[derive(Debug, Clone, Default)]
@@ -60,6 +60,8 @@ pub struct DispatchEntry {
 pub struct PluginManager {
     plugin_infos: Vec<PluginInfo>,
     handles: HashMap<String, PluginHandle>,
+    /// 没能跑起来的插件与原因，按插件名索引；重载成功后清除
+    load_failures: Vec<LoadFailure>,
 }
 
 impl Default for PluginManager {
@@ -73,6 +75,7 @@ impl PluginManager {
         Self {
             plugin_infos: Vec::new(),
             handles: HashMap::new(),
+            load_failures: Vec::new(),
         }
     }
 
@@ -96,6 +99,29 @@ impl PluginManager {
     pub fn clear(&mut self) {
         self.plugin_infos.clear();
         self.handles.clear();
+        self.load_failures.clear();
+    }
+
+    /// 记录（或覆盖）一个插件的加载失败原因
+    ///
+    /// 覆盖而不是追加：同一个文件重载失败时，应该看到最新的原因，而不是一串历史。
+    pub fn record_load_failure(&mut self, failure: LoadFailure) {
+        self.load_failures
+            .retain(|existing| existing.name != failure.name);
+        warn!("插件 {} 未能加载: {}", failure.name, failure.message());
+        self.load_failures.push(failure);
+    }
+
+    /// 清除插件的加载失败原因（重载成功后调用）
+    pub fn clear_load_failure(&mut self, name: &str) {
+        self.load_failures.retain(|failure| failure.name != name);
+    }
+
+    /// 查询插件的加载失败原因
+    pub fn load_failure_of(&self, name: &str) -> Option<&LoadFailure> {
+        self.load_failures
+            .iter()
+            .find(|failure| failure.name == name)
     }
 
     /// 按名称获取插件信息
@@ -134,6 +160,13 @@ impl PluginManager {
     /// 4. 从 handles 中移除（释放 Runtime，解锁 DLL 文件等资源）
     /// 5. 更新分发列表
     pub async fn disable_plugin(&mut self, name: &str, force: bool) -> Result<String, String> {
+        // 没有句柄说明插件从未加载成功（缺 plugin_main / feature 未启用 / 白名单未列）：
+        // 没有线程要停，只清掉失败记录，文件重命名交给调用方
+        if !self.handles.contains_key(name) {
+            self.clear_load_failure(name);
+            return Ok(format!("插件 {name} 未在运行，无需卸载"));
+        }
+
         // 获取句柄
         let handle = self
             .handles
@@ -161,7 +194,10 @@ impl PluginManager {
         if exited {
             info!("插件 {} 线程已退出", name);
         } else {
-            warn!("插件 {} 线程未在 500ms 内退出，已标记为 inactive，线程将在后台收尾", name);
+            warn!(
+                "插件 {} 线程未在 500ms 内退出，已标记为 inactive，线程将在后台收尾",
+                name
+            );
         }
 
         // 3. 标记为 inactive
@@ -212,13 +248,18 @@ impl PluginManager {
         // 也移除旧的 PluginInfo
         self.plugin_infos.retain(|p| p.name != name);
 
-        // 加载插件
+        // 加载插件：成功即清除旧的失败原因，失败则把原因记成宿主状态
         let next_id = self.plugin_infos.len();
-        let (mut info, handle_opt) =
-            load_single_plugin(path, next_id).map_err(|e| format!("加载插件 {name} 失败: {e}"))?;
-
-        let Some(mut handle) = handle_opt else {
-            return Err(format!("插件 {name} 未导出 plugin_main"));
+        let (mut info, mut handle) = match load_single_plugin(path, next_id) {
+            Ok(loaded) => {
+                self.clear_load_failure(name);
+                loaded
+            }
+            Err(failure) => {
+                let message = failure.message();
+                self.record_load_failure(failure);
+                return Err(format!("加载插件 {name} 失败: {message}"));
+            }
         };
 
         // 从配置中应用 priority/block_enabled
@@ -480,9 +521,14 @@ lazy_static::lazy_static! {
 pub async fn init_global_manager(
     infos: Vec<PluginInfo>,
     handles: Vec<PluginHandle>,
+    failures: Vec<LoadFailure>,
     config_entries: &[crate::config::PluginEntry],
 ) {
     let mut manager = GLOBAL_PLUGIN_MANAGER.lock().await;
+    failures
+        .into_iter()
+        .for_each(|failure| manager.record_load_failure(failure));
+
     infos
         .into_iter()
         .map(|mut info| {
@@ -586,7 +632,10 @@ mod tests {
         manager.register_handle(handle("alpha", Arc::clone(&alive)));
 
         assert_eq!(manager.get_dispatch_list().len(), 1);
-        assert!(manager.reap_dead_plugins().is_empty(), "线程还在跑时不该摘除");
+        assert!(
+            manager.reap_dead_plugins().is_empty(),
+            "线程还在跑时不该摘除"
+        );
 
         alive.store(false, Ordering::SeqCst);
         assert_eq!(manager.reap_dead_plugins(), vec!["alpha".to_string()]);
@@ -624,5 +673,53 @@ mod tests {
             .collect();
         assert_eq!(names, vec!["alive".to_string()]);
     }
-}
 
+    /// 加载失败要能记录、覆盖与清除：WebUI 的「ⓘ 加载失败」直接读这三个入口
+    #[test]
+    fn load_failure_is_upserted_then_cleared() {
+        use crate::plugin::loader::{LoadFailure, LoadFailureKind};
+
+        let mut manager = PluginManager::new();
+        manager.record_load_failure(LoadFailure::new(
+            std::path::Path::new("plugins/echo.py"),
+            LoadFailureKind::FeatureDisabled("python-plugin"),
+        ));
+        let first = manager.load_failure_of("echo").expect("应记录失败原因");
+        assert_eq!(first.name, "echo");
+        assert_eq!(first.message(), "当前构建未启用 python-plugin feature");
+
+        // 同名新原因覆盖旧原因，不在列表里追加第二条
+        manager.record_load_failure(LoadFailure::new(
+            std::path::Path::new("plugins/echo.py"),
+            LoadFailureKind::InitFailed("解释器启动失败".to_string()),
+        ));
+        assert_eq!(manager.load_failures.len(), 1);
+        assert_eq!(
+            manager.load_failure_of("echo").unwrap().message(),
+            "运行时初始化失败: 解释器启动失败"
+        );
+
+        manager.clear_load_failure("echo");
+        assert!(manager.load_failure_of("echo").is_none());
+    }
+
+    /// 从未加载成功的插件也要能禁用：没有线程要停，只清失败记录
+    #[tokio::test]
+    async fn disable_never_loaded_plugin_is_not_an_error() {
+        use crate::plugin::loader::{LoadFailure, LoadFailureKind};
+
+        let mut manager = PluginManager::new();
+        manager.record_load_failure(LoadFailure::new(
+            std::path::Path::new("plugins/echo.py"),
+            LoadFailureKind::FeatureDisabled("python-plugin"),
+        ));
+
+        let message = manager
+            .disable_plugin("echo", false)
+            .await
+            .expect("从未加载的插件禁用不应报错");
+        assert!(message.contains("未在运行"));
+        // 文件被禁用后 WebUI 应显示「已停止」，而不是继续挂着「加载失败」
+        assert!(manager.load_failure_of("echo").is_none());
+    }
+}

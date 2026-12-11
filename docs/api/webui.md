@@ -33,8 +33,20 @@
 ```
 
 `active` 是运行时线程是否还在，由宿主每 5 秒的存活巡检对账；`enabled` 是插件文件是否未被禁用
-（没改名成 `.disabled`）。`enabled = true` 且 `active = false` 表示线程已退出或加载失败，
-WebUI 显示「⚠ 未运行」，用 `POST /api/plugins/{name}/reload` 恢复。
+（没改名成 `.disabled`）。
+
+文件在、运行时不在时，`load_error` 给出**加载阶段**的失败原因（此时省略该字段表示加载成功）：
+
+| `load_error` | 含义 |
+|---|---|
+| 未导出 plugin_main，不是可加载的插件 | 动态库没有入口符号 |
+| 当前构建未启用 python-plugin feature | `.py` 存在，但宿主没编译对应运行时（`java-plugin` / `quickjs-plugin` 同理） |
+| auto_load = false 且未列入 [[plugins.plugins]] | 白名单模式没登记 |
+| 运行时初始化失败: …… | 动态库加载失败、解释器启动失败等，末尾是底层错误 |
+
+`load_error` 存在时 WebUI 显示「ⓘ 加载失败」并就地展示原因；`load_error` 缺省且 `active = false`
+表示线程加载成功后退出，显示「⚠ 未运行」。两者都用 `POST /api/plugins/{name}/reload` 恢复，
+重载成功后 `load_error` 消失。
 
 ### GET /api/plugins/stats
 
@@ -57,7 +69,8 @@ WebUI 显示「⚠ 未运行」，用 `POST /api/plugins/{name}/reload` 恢复�
 
 ### POST /api/plugins/upload
 
-上传插件文件（`multipart/form-data`，字段名 `file`）。
+上传插件文件（`multipart/form-data`，字段名 `file`）。接受 `.dll` / `.so` / `.py` / `.jar` / `.js`，
+落盘后需重启宿主（或重新加载）才会进入运行时。
 
 ### DELETE /api/plugins/{name}
 

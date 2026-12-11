@@ -1,8 +1,8 @@
 //! 已安装插件的扫描、启用/禁用/热重载、上传、删除与优先级管理。
 
-use super::*;
 use super::mirrors::*;
 use super::registry::*;
+use super::*;
 
 pub(crate) async fn api_status(State(state): State<Arc<WebuiState>>) -> impl IntoResponse {
     let plugins = scan_plugins(&state.plugin_dir);
@@ -23,7 +23,7 @@ pub(crate) async fn api_status(State(state): State<Arc<WebuiState>>) -> impl Int
 pub(crate) async fn api_plugins(State(state): State<Arc<WebuiState>>) -> impl IntoResponse {
     let mut plugins = scan_plugins(&state.plugin_dir);
 
-    // 从插件管理器获取运行时信息
+    // 从插件管理器获取运行时信息与「为什么没在跑」的原因
     let manager = crate::plugin::GLOBAL_PLUGIN_MANAGER.lock().await;
     plugins.iter_mut().for_each(|plugin| {
         if let Some(info) = manager.get_plugin_info(&plugin.name) {
@@ -31,6 +31,9 @@ pub(crate) async fn api_plugins(State(state): State<Arc<WebuiState>>) -> impl In
             plugin.priority = info.priority;
             plugin.block_enabled = info.block_enabled;
             plugin.active = info.active;
+        }
+        if let Some(failure) = manager.load_failure_of(&plugin.name) {
+            plugin.load_error = Some(failure.message());
         }
     });
 
@@ -186,7 +189,9 @@ pub(crate) async fn api_plugin_update(
     };
 
     // 版本记录比文件名可靠：文件名里没有版本号
-    let installed_version = load_installed_versions(&state.plugin_dir).get(&name).cloned();
+    let installed_version = load_installed_versions(&state.plugin_dir)
+        .get(&name)
+        .cloned();
     if installed_version.as_deref() == Some(version.version.as_str()) {
         return json_ok(&format!(
             "插件 {name} 已经是 v{}，无需更新",
@@ -380,8 +385,8 @@ pub(crate) async fn api_plugin_upload(
             None => continue,
         };
 
-        let lower = file_name.to_lowercase();
-        if !lower.ends_with(".dll") && !lower.ends_with(".so") {
+        // 扩展名与加载器共用同一份口径：.dll / .so / .py / .jar / .js
+        if crate::plugin::loader::plugin_name_from_file_name(&file_name).is_none() {
             continue;
         }
 
@@ -405,7 +410,7 @@ pub(crate) async fn api_plugin_upload(
     if saved_count == 0 {
         return json_err(
             StatusCode::BAD_REQUEST,
-            "未收到有效的插件文件（需要 .dll 或 .so）",
+            "未收到有效的插件文件（支持 .dll / .so / .py / .jar / .js）",
         );
     }
 
@@ -499,7 +504,8 @@ pub(crate) fn find_enabled_file(dir: &PathBuf, name: &str) -> Option<PathBuf> {
         .find(|path| {
             path.file_name().is_some_and(|file_name| {
                 let file_name = file_name.to_string_lossy();
-                !file_name.ends_with(".disabled") && extract_plugin_name(&file_name) == Some(name)
+                !file_name.ends_with(".disabled")
+                    && extract_plugin_name(&file_name).as_deref() == Some(name)
             })
         })
 }
@@ -517,7 +523,7 @@ pub(crate) fn find_disabled_file(dir: &PathBuf, name: &str) -> Option<PathBuf> {
             path.file_name().is_some_and(|file_name| {
                 let file_name = file_name.to_string_lossy();
                 file_name.ends_with(".disabled")
-                    && extract_plugin_name(file_name.trim_end_matches(".disabled")) == Some(name)
+                    && extract_plugin_name(&file_name).as_deref() == Some(name)
             })
         })
 }
@@ -538,13 +544,14 @@ pub(crate) fn scan_plugins(plugin_dir: &str) -> Vec<PluginInfo> {
                     let name = extract_plugin_name(&file_name)?;
 
                     Some(PluginInfo {
-                        name: name.to_string(),
+                        name,
                         file: file_name.to_string(),
                         enabled: !file_name.ends_with(".disabled"),
                         version: String::new(),
                         priority: 0,
                         block_enabled: false,
                         active: false,
+                        load_error: None,
                     })
                 })
                 .collect()
@@ -587,19 +594,10 @@ pub(crate) fn remove_installed_version(plugin_dir: &str, name: &str) {
     }
 }
 
-pub(crate) fn extract_plugin_name(file_name: &str) -> Option<&str> {
-    if file_name.ends_with(".disabled") {
-        let base = file_name.trim_end_matches(".disabled");
-        return extract_plugin_name(base);
-    }
-    if cfg!(target_os = "windows") {
-        if file_name.ends_with(".dll") {
-            return Some(file_name.trim_end_matches(".dll"));
-        }
-    } else if file_name.ends_with(".so") {
-        let name = file_name.trim_end_matches(".so");
-        return Some(name.strip_prefix("lib").unwrap_or(name));
-    }
-    None
+/// 从文件名推导插件名（含 `.disabled` 变体）。
+///
+/// 直接复用加载器的口径：WebUI 列表、启用/禁用/删除的文件定位、`[[plugins.plugins]].name`
+/// 必须与宿主实际加载的插件名完全一致，否则同一个文件会出现两个名字。
+pub(crate) fn extract_plugin_name(file_name: &str) -> Option<String> {
+    crate::plugin::loader::plugin_name_from_file_name(file_name)
 }
-

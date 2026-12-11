@@ -19,9 +19,7 @@ pub use dispatch::{
     priority_dispatch_request, update_dispatch_list,
 };
 pub use loader::PluginLoader;
-pub use manager::{
-    GLOBAL_PLUGIN_MANAGER, PluginInfo, PluginManager, init_global_manager,
-};
+pub use manager::{GLOBAL_PLUGIN_MANAGER, PluginInfo, PluginManager, init_global_manager};
 
 use crate::event::MetaEvent;
 use crate::message::Message;
@@ -128,7 +126,11 @@ pub async fn initialize(
 
     // 加载插件（加载后自动启动各插件的 plugin_main 线程，并创建 subscriber）
     let plugin_loader = PluginLoader::new(&config.plugin_dir);
-    let whitelist: Vec<String> = config.plugins.iter().map(|entry| entry.name.clone()).collect();
+    let whitelist: Vec<String> = config
+        .plugins
+        .iter()
+        .map(|entry| entry.name.clone())
+        .collect();
     if !config.auto_load {
         info!(
             "[plugins] auto_load = false，仅加载 [[plugins.plugins]] 中列出的 {} 个插件",
@@ -139,12 +141,22 @@ pub async fn initialize(
         auto_load: config.auto_load,
         whitelist: &whitelist,
     };
-    let (infos, handles) = plugin_loader.load_all(&filter)?;
+    let report = plugin_loader.load_all(&filter)?;
 
-    info!("成功加载 {} 个插件", infos.len());
+    info!(
+        "成功加载 {} 个插件，{} 个文件未能加载",
+        report.infos.len(),
+        report.failures.len()
+    );
 
-    // 注册插件信息和句柄到全局管理器（应用配置中的 priority/block_enabled）
-    init_global_manager(infos, handles, &config.plugins).await;
+    // 注册插件信息、句柄与加载失败原因到全局管理器（应用配置中的 priority/block_enabled）
+    init_global_manager(
+        report.infos,
+        report.handles,
+        report.failures,
+        &config.plugins,
+    )
+    .await;
 
     // 初始化优先级分发列表
     let dispatch_entries = {
@@ -198,4 +210,3 @@ pub async fn reload_plugin(
     let mut manager = GLOBAL_PLUGIN_MANAGER.lock().await;
     manager.reload_plugin(name, config_entries).await
 }
-

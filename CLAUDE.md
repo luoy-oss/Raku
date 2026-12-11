@@ -128,6 +128,7 @@ Napcat ──WebSocket──> Receiver (server :27001)
 3. **禁用**：调用 `unsubscribe_all()` 标记 dead + 唤醒线程 → 插件 `wait_pop` 收到 sentinel `__luo9_unsubscribed__` → 循环退出 → 线程结束 → `Arc<Library>` 释放 → `dlclose`
 4. **热重载**：禁用后重新加载 .dll/.so，创建新 subscriber，spawn 新线程
 5. **存活巡检**：`PluginManager::reap_dead_plugins()` 每 5 秒被 watchdog 驱动一次，线程已结束的插件标记 inactive 并重建分发列表；句柄保留，所以「重载」仍能按原路径拉起新实例，WebUI 对该状态显示「⚠ 未运行」
+6. **加载失败是一等状态**：`PluginLoader::load_all()` 返回 `LoadReport`（成功项 + `LoadFailure`），失败原因按类型记录（缺 `plugin_main`、feature 未启用、白名单未列、运行时初始化失败）；`PluginManager` 按插件名保存，重载成功后清除，WebUI 显示「ⓘ 加载失败」并就地写明原因
 
 配置通过主配置文件 `[[plugins.plugins]]` 持久化，包含 `name`、`priority`、`block_enabled` 字段。
 
@@ -160,7 +161,7 @@ src/
 │   ├── bus.rs           # FFI 总线封装，topic 常量，TopicReceiver（可停止的接收循环）
 │   ├── manager.rs       # PluginManager：生命周期管理、启用/禁用/热重载、摘除已退出插件
 │   ├── handle.rs        # PluginHandle：运行时句柄（Box<dyn PluginRuntime>）
-│   ├── loader.rs        # PluginLoader：扫描 .dll/.so/.py/.jar/.js，按类型创建 Runtime
+│   ├── loader.rs        # PluginLoader：扫描 .dll/.so/.py/.jar/.js，返回 LoadReport（成功项 + LoadFailure），插件名口径的唯一来源
 │   ├── runtime.rs       # PluginRuntime trait：start/stop(timeout)/is_alive 抽象
 │   ├── native_runtime.rs # NativeRuntime：DLL/SO 运行时（libloading + plugin_main 线程）
 │   ├── embedded/
@@ -274,7 +275,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 ## 技术债务
 
-1. **测试覆盖不均**：宿主侧 48 个单元测试，集中在 webui（20 个）、message/napcat（5 个）、connection/sender（5 个）、plugin/loader（3 个）、plugin/task（3 个）、plugin/manager（2 个，存活巡检）、plugin/runtime 与 plugin/bus（3 个）等；handler 仍无测试
+1. **测试覆盖不均**：宿主侧 53 个单元测试，集中在 webui（16 个）、message/napcat（5 个）、connection/sender（5 个）、plugin/loader（5 个，命名与失败原因）、plugin/task（3 个）、plugin/manager（4 个，存活巡检、加载失败记录与未加载插件禁用）、plugin/runtime 与 plugin/bus（3 个）等；handler 仍无测试
 2. **错误处理不统一**：三种模式并存——`LNErr`/`Box<dyn Error>`/`String`，应统一为 `LNErr`
 3. **无 rustfmt/clippy 配置**：缺乏统一的代码风格约束
 

@@ -1,10 +1,10 @@
 //! WebUI 单元测试。
 
-use super::*;
+use super::config_api::*;
 use super::mirrors::*;
 use super::plugins::*;
-use super::config_api::*;
 use super::registry::*;
+use super::*;
 
 // ── build_mirrored_urls ──────────────────────────────────────
 
@@ -81,38 +81,61 @@ fn test_detect_platform_current() {
 
 // ── extract_plugin_name ──────────────────────────────────────
 
-#[cfg(target_os = "windows")]
 #[test]
-fn test_extract_plugin_name_dll() {
-    assert_eq!(extract_plugin_name("plugin_doro.dll"), Some("plugin_doro"));
-    assert_eq!(extract_plugin_name("my_plugin.dll"), Some("my_plugin"));
-}
-
-#[cfg(target_os = "windows")]
-#[test]
-fn test_extract_plugin_name_disabled_dll() {
+fn test_extract_plugin_name_native() {
     assert_eq!(
-        extract_plugin_name("plugin_doro.dll.disabled"),
+        extract_plugin_name("plugin_doro.dll").as_deref(),
+        Some("plugin_doro")
+    );
+    assert_eq!(
+        extract_plugin_name("plugin_doro.so").as_deref(),
+        Some("plugin_doro")
+    );
+    // lib 前缀按文档约定去掉，启用态与禁用态同名
+    assert_eq!(
+        extract_plugin_name("libplugin_doro.so").as_deref(),
         Some("plugin_doro")
     );
 }
 
-#[cfg(not(target_os = "windows"))]
 #[test]
-fn test_extract_plugin_name_so() {
+fn test_extract_plugin_name_disabled_variant() {
     assert_eq!(
-        extract_plugin_name("libplugin_doro.so"),
+        extract_plugin_name("plugin_doro.dll.disabled").as_deref(),
         Some("plugin_doro")
     );
-    assert_eq!(extract_plugin_name("libmy_plugin.so"), Some("my_plugin"));
-    // 没有 lib 前缀的也支持
-    assert_eq!(extract_plugin_name("plugin_doro.so"), Some("plugin_doro"));
+    assert_eq!(
+        extract_plugin_name("libplugin_doro.so.disabled").as_deref(),
+        Some("plugin_doro")
+    );
+}
+
+/// 嵌入式插件以前被这个函数判成「不是插件」，于是 WebUI 里永远看不到它们
+#[test]
+fn test_extract_plugin_name_embedded() {
+    assert_eq!(
+        extract_plugin_name("echo_plugin.py").as_deref(),
+        Some("echo_plugin")
+    );
+    assert_eq!(
+        extract_plugin_name("echo_plugin.jar").as_deref(),
+        Some("echo_plugin")
+    );
+    assert_eq!(
+        extract_plugin_name("echo_plugin.js").as_deref(),
+        Some("echo_plugin")
+    );
+    assert_eq!(
+        extract_plugin_name("echo_plugin.py.disabled").as_deref(),
+        Some("echo_plugin")
+    );
 }
 
 #[test]
 fn test_extract_plugin_name_unknown() {
     assert_eq!(extract_plugin_name("readme.txt"), None);
     assert_eq!(extract_plugin_name("config.toml"), None);
+    assert_eq!(extract_plugin_name(".versions.json"), None);
 }
 
 // ── Registry JSON 解析 ───────────────────────────────────────
@@ -257,9 +280,15 @@ fn config_patch_keeps_unmentioned_fields_and_updates_event_source() {
 
     apply_config_patch(&mut config, patch).unwrap();
 
-    assert_eq!(config.napcat.event_source, crate::config::EventSource::Forward);
+    assert_eq!(
+        config.napcat.event_source,
+        crate::config::EventSource::Forward
+    );
     assert_eq!(config.napcat.ws_server_port, 3100);
-    assert_eq!(config.napcat.ws_client_port, 7000, "未提及的字段必须保持原值");
+    assert_eq!(
+        config.napcat.ws_client_port, 7000,
+        "未提及的字段必须保持原值"
+    );
     assert_eq!(config.logging.level, "info");
 }
 
@@ -273,5 +302,8 @@ fn config_patch_rejects_wrong_types_and_drops_unknown_fields() {
     let unknown: toml::Value =
         toml::from_str("[napcat]\nnot_a_field = 1\nevent_source = \"reverse\"\n").unwrap();
     apply_config_patch(&mut config, unknown).unwrap();
-    assert_eq!(config.napcat.event_source, crate::config::EventSource::Reverse);
+    assert_eq!(
+        config.napcat.event_source,
+        crate::config::EventSource::Reverse
+    );
 }

@@ -244,6 +244,7 @@
               ${errorCount > 0 ? `<span class="stat-badge stat-error" title="错误次数">❌ ${errorCount}</span>` : ''}
             </div>
             <div class="plugin-file">${esc(p.file)}</div>
+            ${p.load_error ? `<div class="plugin-load-error">ⓘ ${esc(p.load_error)}</div>` : ''}
             <div class="plugin-controls">
               <label class="control-label" title="优先级越高越先收到消息">
                 优先级:
@@ -275,11 +276,14 @@
     }
   }
 
-  // 运行状态徽章：文件还在（enabled）但运行时没在跑，说明线程退出或加载失败
+  // 运行状态徽章：文件在、运行时不在时，优先显示加载失败的具体原因
   function runStateBadge(p) {
     if (p.active) return '<span class="badge badge-on">运行中</span>';
+    if (p.enabled && p.load_error) {
+      return `<span class="badge badge-warn" title="${esc(p.load_error)}">ⓘ 加载失败</span>`;
+    }
     if (p.enabled) {
-      return '<span class="badge badge-warn" title="插件线程已退出或加载失败，可点「重载」再试">⚠ 未运行</span>';
+      return '<span class="badge badge-warn" title="插件线程已退出，可点「重载」再试">⚠ 未运行</span>';
     }
     return '<span class="badge badge-off">已停止</span>';
   }

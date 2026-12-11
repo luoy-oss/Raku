@@ -429,6 +429,14 @@ body {
   white-space: nowrap;
 }
 
+/* 插件没跑起来的原因：直接显示在条目上，不用再翻日志 */
+.plugin-load-error {
+  margin-top: var(--space-1);
+  font-size: 0.78em;
+  line-height: 1.5;
+  color: #d97706;
+}
+
 .plugin-file {
   font-size: 0.72em;
   color: var(--text-muted);

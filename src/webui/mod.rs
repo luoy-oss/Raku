@@ -171,6 +171,9 @@ struct PluginInfo {
     block_enabled: bool,
     #[serde(default)]
     active: bool,
+    /// 没能跑起来的原因（缺 plugin_main、feature 未启用、白名单未列、初始化失败）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    load_error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -564,4 +567,3 @@ fn json_err(status: StatusCode, msg: &str) -> (StatusCode, Json<MsgResponse>) {
         }),
     )
 }
-
