@@ -32,6 +32,10 @@
 ]
 ```
 
+`active` 是运行时线程是否还在，由宿主每 5 秒的存活巡检对账；`enabled` 是插件文件是否未被禁用
+（没改名成 `.disabled`）。`enabled = true` 且 `active = false` 表示线程已退出或加载失败，
+WebUI 显示「⚠ 未运行」，用 `POST /api/plugins/{name}/reload` 恢复。
+
 ### GET /api/plugins/stats
 
 获取各插件的运行时统计（消息/通知/元事件/请求次数与响应耗时）。

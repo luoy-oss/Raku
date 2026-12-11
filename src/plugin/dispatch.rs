@@ -19,6 +19,11 @@ use crate::request::Request;
 /// 优先级分发列表（无锁快速路径读取）
 static DISPATCH_LIST: RwLock<Vec<DispatchEntry>> = RwLock::new(Vec::new());
 
+/// 分发列表是进程级全局状态：管理层（插件启停、存活巡检）的测试也会改写它。
+/// 所有会调用 `update_dispatch_list` 的测试都先拿这把锁，串行执行避免互相踩踏。
+#[cfg(test)]
+pub(crate) static DISPATCH_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// 从分发条目里挑出某个 topic 的 subscriber
 type SubIdSelector = fn(&DispatchEntry) -> Option<usize>;
 
@@ -187,6 +192,9 @@ mod tests {
     /// 高优先级先收到；它启用阻断后低优先级收不到；没订阅该 topic 的插件被跳过
     #[test]
     fn blocking_plugin_stops_lower_priority_entries() {
+        let _guard = DISPATCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         Bus::init().unwrap();
         let high = Bus::topic(TEST_TOPIC).subscribe_independent().unwrap();
         let low = Bus::topic(TEST_TOPIC).subscribe_independent().unwrap();

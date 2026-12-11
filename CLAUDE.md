@@ -67,6 +67,7 @@ Napcat ──WebSocket──> Receiver (server :27001)
 7. **轻量 cron 调度器**：手写 6 字段解析器（无外部 cron crate），支持 `* ? - , / L W #` 及月/周名称，`OnceLock<UnboundedSender>` + `tokio::select!`（mpsc recv + 1s interval），调度器运行在独立 tokio task 中。
 8. **优先级定向分发 + 消息阻断**：宿主通过 `Bus::publish_to()` 向指定 subscriber 定向推送消息（而非广播），按优先级降序遍历插件，若高优先级插件启用 `block_enabled` 则停止分发。**插件代码零修改**——SDK 内部透明使用预分配的 subscriber_id。
 9. **Sentinel 机制实现热重载**：`unsubscribe()` 将 subscriber 标记为 dead 并唤醒阻塞线程，`wait_pop()` 识别到哨兵 `__luo9_unsubscribed__` 后返回 `Err(BusError::Unsubscribed)`，插件循环自然退出，线程结束，`Arc<Library>` 释放后 `dlclose` 执行。
+10. **存活巡检兜住线程退出**：插件线程可能在宿主不知情时结束（`plugin_main` 返回或 panic 被捕获）。`plugin/watchdog.rs` 每 5 秒用 `PluginRuntime::is_alive()` 对账，把「线程已结束但仍标记为 active」的插件取消订阅并摘出分发列表，避免消息继续堆进无人消费的无界队列、也避免它的 `block_enabled` 继续截断后续插件。不自动重启（崩溃循环比退出更难排查），恢复交给人点「重载」。
 
 ### 总线 Topic 一览
 
@@ -126,6 +127,7 @@ Napcat ──WebSocket──> Receiver (server :27001)
 2. **优先级分发**：宿主按 priority 降序遍历插件，使用 `publish_to` 定向推送，若插件启用 `block_enabled` 则停止分发
 3. **禁用**：调用 `unsubscribe_all()` 标记 dead + 唤醒线程 → 插件 `wait_pop` 收到 sentinel `__luo9_unsubscribed__` → 循环退出 → 线程结束 → `Arc<Library>` 释放 → `dlclose`
 4. **热重载**：禁用后重新加载 .dll/.so，创建新 subscriber，spawn 新线程
+5. **存活巡检**：`PluginManager::reap_dead_plugins()` 每 5 秒被 watchdog 驱动一次，线程已结束的插件标记 inactive 并重建分发列表；句柄保留，所以「重载」仍能按原路径拉起新实例，WebUI 对该状态显示「⚠ 未运行」
 
 配置通过主配置文件 `[[plugins.plugins]]` 持久化，包含 `name`、`priority`、`block_enabled` 字段。
 
@@ -156,7 +158,7 @@ src/
 ├── plugin/
 │   ├── mod.rs           # 插件系统入口：initialize(), priority_dispatch_*()
 │   ├── bus.rs           # FFI 总线封装，topic 常量，TopicReceiver（可停止的接收循环）
-│   ├── manager.rs       # PluginManager：生命周期管理、启用/禁用/热重载
+│   ├── manager.rs       # PluginManager：生命周期管理、启用/禁用/热重载、摘除已退出插件
 │   ├── handle.rs        # PluginHandle：运行时句柄（Box<dyn PluginRuntime>）
 │   ├── loader.rs        # PluginLoader：扫描 .dll/.so/.py/.jar/.js，按类型创建 Runtime
 │   ├── runtime.rs       # PluginRuntime trait：start/stop(timeout)/is_alive 抽象
@@ -167,6 +169,7 @@ src/
 │   │   ├── jvm.rs       # JvmRuntime：JNI 嵌入 JVM
 │   │   └── quickjs.rs   # QuickjsRuntime：嵌入 QuickJS
 │   ├── dispatch.rs      # 优先级分发：DISPATCH_LIST + publish_to 定向推送 + 阻断
+│   ├── watchdog.rs      # 插件存活巡检：线程退出即取消订阅并摘出分发列表（5s）
 │   ├── data.rs          # PluginData 枚举（Message | MetaEvent | Notice | Request）
 │   ├── sender.rs        # luo9_send 接收器，路由发送请求到 Sender
 │   └── task.rs          # luo9_task_miso 请求接收器 + 6 字段 cron 调度器（支持 ? L W #）+ TaskRegistry
@@ -271,7 +274,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 ## 技术债务
 
-1. **测试覆盖不均**：宿主侧 42 个单元测试，集中在 webui（20 个）、message/napcat（5 个）、connection/sender（5 个）、plugin/loader（3 个）、plugin/runtime 与 plugin/bus（3 个）等；handler 与 plugin/manager 仍无测试
+1. **测试覆盖不均**：宿主侧 48 个单元测试，集中在 webui（20 个）、message/napcat（5 个）、connection/sender（5 个）、plugin/loader（3 个）、plugin/task（3 个）、plugin/manager（2 个，存活巡检）、plugin/runtime 与 plugin/bus（3 个）等；handler 仍无测试
 2. **错误处理不统一**：三种模式并存——`LNErr`/`Box<dyn Error>`/`String`，应统一为 `LNErr`
 3. **无 rustfmt/clippy 配置**：缺乏统一的代码风格约束
 

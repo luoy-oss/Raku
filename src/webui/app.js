@@ -258,7 +258,7 @@
             </div>
           </div>
           <div class="plugin-meta">
-            <span class="badge ${p.active ? 'badge-on' : 'badge-off'}">${p.active ? '运行中' : '已停止'}</span>
+            ${runStateBadge(p)}
             <span class="badge ${p.enabled ? 'badge-on' : 'badge-off'}">${p.enabled ? '启用' : '禁用'}</span>
             <button class="btn btn-sm btn-accent" onclick="reloadPlugin('${esc(p.name)}')" title="热重载">重载</button>
             <button class="btn btn-sm ${p.enabled ? 'btn-danger' : 'btn-success'}"
@@ -273,6 +273,15 @@
     } catch (e) {
       console.error('获取插件列表失败:', e);
     }
+  }
+
+  // 运行状态徽章：文件还在（enabled）但运行时没在跑，说明线程退出或加载失败
+  function runStateBadge(p) {
+    if (p.active) return '<span class="badge badge-on">运行中</span>';
+    if (p.enabled) {
+      return '<span class="badge badge-warn" title="插件线程已退出或加载失败，可点「重载」再试">⚠ 未运行</span>';
+    }
+    return '<span class="badge badge-off">已停止</span>';
   }
 
   function updateDonutChart(active, total) {

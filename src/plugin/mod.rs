@@ -11,6 +11,7 @@ pub mod runtime;
 pub mod sender;
 pub mod task;
 pub mod version;
+pub mod watchdog;
 
 // 重新导出常用类型和函数
 pub use dispatch::{
@@ -30,19 +31,22 @@ use std::sync::Mutex as StdMutex;
 use tokio::task::JoinHandle;
 use tracing::{error, info};
 
-/// 插件系统的后台任务：总线接收器 + cron 调度器
+/// 插件系统的后台任务：总线接收器 + cron 调度器 + 存活巡检
 ///
 /// 重启/退出时由 `shutdown_background()` 统一停止；进程内重启会先停掉上一轮，
-/// 保证每个 topic 只有一份消费者。
+/// 保证每个 topic 只有一份消费者、每一刻只有一个巡检任务。
 #[derive(Default)]
 struct BackgroundTasks {
     receivers: Vec<bus::TopicReceiver>,
     scheduler: Option<JoinHandle<()>>,
+    /// 插件存活巡检（见 `watchdog`）
+    watchdog: Option<JoinHandle<()>>,
 }
 
 static BACKGROUND_TASKS: StdMutex<BackgroundTasks> = StdMutex::new(BackgroundTasks {
     receivers: Vec::new(),
     scheduler: None,
+    watchdog: None,
 });
 
 /// 后台任务列表：锁中毒时继续用，不让观测性状态把主流程带崩
@@ -55,9 +59,13 @@ fn lock_background_tasks() -> std::sync::MutexGuard<'static, BackgroundTasks> {
 
 /// 启动本轮后台任务；上一轮还在跑就先停掉它的句柄
 fn start_background_tasks() {
-    let (previous_receivers, previous_scheduler) = {
+    let (previous_receivers, previous_scheduler, previous_watchdog) = {
         let mut tasks = lock_background_tasks();
-        (std::mem::take(&mut tasks.receivers), tasks.scheduler.take())
+        (
+            std::mem::take(&mut tasks.receivers),
+            tasks.scheduler.take(),
+            tasks.watchdog.take(),
+        )
     };
     for receiver in previous_receivers {
         receiver.abort();
@@ -65,18 +73,26 @@ fn start_background_tasks() {
     if let Some(scheduler) = previous_scheduler {
         scheduler.abort();
     }
+    if let Some(watchdog) = previous_watchdog {
+        watchdog.abort();
+    }
 
     let (task_receiver, scheduler) = task::start_task_receiver();
     let mut tasks = lock_background_tasks();
     tasks.receivers = vec![task_receiver, sender::start_send_receiver()];
     tasks.scheduler = Some(scheduler);
+    tasks.watchdog = Some(watchdog::start());
 }
 
-/// 停止总线接收器与 cron 调度器（重启/退出前调用）
+/// 停止总线接收器、cron 调度器与存活巡检（重启/退出前调用）
 pub async fn shutdown_background() {
-    let (receivers, scheduler) = {
+    let (receivers, scheduler, watchdog) = {
         let mut tasks = lock_background_tasks();
-        (std::mem::take(&mut tasks.receivers), tasks.scheduler.take())
+        (
+            std::mem::take(&mut tasks.receivers),
+            tasks.scheduler.take(),
+            tasks.watchdog.take(),
+        )
     };
 
     for receiver in receivers {
@@ -85,6 +101,10 @@ pub async fn shutdown_background() {
     if let Some(scheduler) = scheduler {
         scheduler.abort();
         let _ = scheduler.await;
+    }
+    if let Some(watchdog) = watchdog {
+        watchdog.abort();
+        let _ = watchdog.await;
     }
 }
 

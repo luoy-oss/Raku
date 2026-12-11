@@ -305,6 +305,41 @@ impl PluginManager {
         entries
     }
 
+    /// 摘除已退出的插件，返回本轮被摘除的插件名
+    ///
+    /// 插件线程可能在宿主不知情的情况下结束：`plugin_main` 自己返回，或者 panic 被
+    /// `catch_unwind` 捕获。此时它仍是分发列表里的活跃成员，消息会继续投进一个没人消费的
+    /// 无界队列；如果它还开着 `block_enabled`，后面的插件就再也收不到消息。
+    ///
+    /// 这里做三件事：取消订阅、标记 inactive、重建分发列表。**句柄保留**——动态库与文件路径
+    /// 都还要给「重载」用，删掉句柄会让恢复没有入口。
+    pub fn reap_dead_plugins(&mut self) -> Vec<String> {
+        let mut reaped = Vec::new();
+
+        for handle in self.handles.values_mut() {
+            if !handle.active || handle.is_alive() {
+                continue;
+            }
+
+            handle.unsubscribe_all();
+            handle.active = false;
+            reaped.push(handle.name.clone());
+        }
+
+        if reaped.is_empty() {
+            return reaped;
+        }
+
+        for name in &reaped {
+            if let Some(info) = self.plugin_infos.iter_mut().find(|info| info.name == *name) {
+                info.active = false;
+            }
+        }
+
+        update_dispatch_list(self.get_dispatch_list());
+        reaped
+    }
+
     /// 更新插件优先级
     pub fn update_priority(&mut self, name: &str, priority: i32) -> Result<(), String> {
         if let Some(handle) = self.handles.get_mut(name) {
@@ -474,5 +509,120 @@ pub async fn init_global_manager(
         .for_each(|handle| manager.register_handle(handle));
 
     info!("全局插件管理器初始化完成");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugin::dispatch::DISPATCH_TEST_LOCK;
+    use crate::plugin::runtime::PluginRuntime;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    /// 测试运行时：存活状态可由外部翻转，用来模拟「插件线程已经结束」
+    struct FakeRuntime {
+        alive: Arc<AtomicBool>,
+        subscriber_ids: HashMap<String, usize>,
+    }
+
+    impl PluginRuntime for FakeRuntime {
+        fn start(&mut self, subscriber_ids: HashMap<String, usize>) -> Result<(), String> {
+            self.subscriber_ids = subscriber_ids;
+            Ok(())
+        }
+
+        fn is_alive(&self) -> bool {
+            self.alive.load(Ordering::SeqCst)
+        }
+
+        fn stop(&mut self, _timeout: Option<Duration>) -> Result<bool, String> {
+            Ok(true)
+        }
+
+        fn subscriber_ids(&self) -> &HashMap<String, usize> {
+            &self.subscriber_ids
+        }
+    }
+
+    fn handle(name: &str, alive: Arc<AtomicBool>) -> PluginHandle {
+        PluginHandle {
+            name: name.to_string(),
+            // 空订阅表：摘除时不会碰到进程级总线
+            runtime: Box::new(FakeRuntime {
+                alive,
+                subscriber_ids: HashMap::new(),
+            }),
+            priority: 0,
+            block_enabled: false,
+            active: true,
+            path: PathBuf::from(format!("{name}.dll")),
+        }
+    }
+
+    fn info(name: &str) -> PluginInfo {
+        PluginInfo {
+            id: 0,
+            name: name.to_string(),
+            version: String::new(),
+            enabled: true,
+            path: Some(format!("{name}.dll")),
+            priority: 0,
+            block_enabled: false,
+            active: true,
+            stats: PluginStats::default(),
+        }
+    }
+
+    /// 死插件：标记翻成 inactive、退出分发列表，且同一插件只报告一次
+    #[test]
+    fn reap_dead_plugin_leaves_dispatch_list_and_reports_once() {
+        let _guard = DISPATCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let alive = Arc::new(AtomicBool::new(true));
+        let mut manager = PluginManager::new();
+        manager.register_plugin(info("alpha"));
+        manager.register_handle(handle("alpha", Arc::clone(&alive)));
+
+        assert_eq!(manager.get_dispatch_list().len(), 1);
+        assert!(manager.reap_dead_plugins().is_empty(), "线程还在跑时不该摘除");
+
+        alive.store(false, Ordering::SeqCst);
+        assert_eq!(manager.reap_dead_plugins(), vec!["alpha".to_string()]);
+        assert!(!manager.get_plugin_info("alpha").unwrap().active);
+        assert!(
+            manager.get_dispatch_list().is_empty(),
+            "退出的插件不应继续留在分发列表"
+        );
+        assert!(manager.reap_dead_plugins().is_empty(), "同一插件只报告一次");
+    }
+
+    /// 一死一活：只摘死的那一个，活插件状态不动
+    #[test]
+    fn reap_only_touches_exited_plugins() {
+        let _guard = DISPATCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let live = Arc::new(AtomicBool::new(true));
+        let dead = Arc::new(AtomicBool::new(false));
+
+        let mut manager = PluginManager::new();
+        manager.register_plugin(info("alive"));
+        manager.register_plugin(info("gone"));
+        manager.register_handle(handle("alive", Arc::clone(&live)));
+        manager.register_handle(handle("gone", dead));
+
+        assert_eq!(manager.reap_dead_plugins(), vec!["gone".to_string()]);
+        assert!(manager.get_plugin_info("alive").unwrap().active);
+        assert!(!manager.get_plugin_info("gone").unwrap().active);
+
+        let names: Vec<String> = manager
+            .get_dispatch_list()
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        assert_eq!(names, vec!["alive".to_string()]);
+    }
 }
 
