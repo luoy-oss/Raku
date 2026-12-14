@@ -10,7 +10,7 @@
 
 ```bash
 git clone https://github.com/luoy-oss/luo9_bot.git
-cd luo9_bot/rust
+cd luo9_bot
 ```
 
 ## 改配置

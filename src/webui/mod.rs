@@ -9,9 +9,9 @@ mod plugins;
 mod registry;
 mod system;
 mod tasks;
-mod update;
 #[cfg(test)]
 mod tests;
+mod update;
 
 // 子模块统一复用这些导入，避免每个文件重复声明同一串 axum 类型
 pub(crate) use axum::{

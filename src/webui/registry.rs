@@ -1,10 +1,11 @@
 //! 插件注册表、GitHub Release 查询、版本解析与插件下载安装。
 
-use super::*;
 use super::mirrors::*;
 use super::plugins::*;
+use super::*;
 
-pub(crate) const REGISTRY_URL: &str = "https://raw.githubusercontent.com/luo9-bot/registry/main/registry.json";
+pub(crate) const REGISTRY_URL: &str =
+    "https://raw.githubusercontent.com/luo9-bot/registry/main/registry.json";
 
 #[derive(Deserialize)]
 pub(crate) struct RegistryQuery {
@@ -634,4 +635,3 @@ pub(crate) fn detect_platform() -> String {
     };
     format!("{os}-{arch}")
 }
-

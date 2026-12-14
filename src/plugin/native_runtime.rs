@@ -112,7 +112,6 @@ impl NativeRuntime {
         });
     }
 
-
     /// 在独立线程中驱动插件的 plugin_main
     fn run_plugin(lib: Arc<Library>, plugin_name: &str, subscriber_ids: HashMap<String, usize>) {
         unsafe {
@@ -182,15 +181,11 @@ impl NativeRuntime {
 
             info!("插件 {} 线程启动", plugin_name);
 
-            let name = plugin_name.to_string();
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                plugin_main();
-            }));
-
-            match result {
-                Ok(()) => info!("插件 {} 已正常退出", name),
-                Err(e) => error!("插件 {} panic: {:?}", name, e),
-            }
+            // 入口是 extern "C" 函数：Rust 在 C ABI 边界遇到 panic 会直接 abort，
+            // catch_unwind 永远拿不到插件内部的 panic，所以这里不再假装兜住它。
+            // 进程退出前 panic hook（src/lib.rs）会先记下 panic 的位置与消息。
+            plugin_main();
+            info!("插件 {} 已正常退出", plugin_name);
         }
     }
 }

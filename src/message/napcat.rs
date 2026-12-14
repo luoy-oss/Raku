@@ -112,10 +112,7 @@ impl Message {
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
 
-        let user_id = data
-            .get("user_id")
-            .and_then(unsigned_id)
-            .unwrap_or(0);
+        let user_id = data.get("user_id").and_then(unsigned_id).unwrap_or(0);
         let group_id = data.get("group_id").and_then(unsigned_id);
 
         let mut segments: Vec<luo9_sdk::segment::Segment> = data
@@ -176,10 +173,7 @@ impl Message {
             .to_string();
 
         let time = data.get("time").and_then(unsigned_id).unwrap_or(0);
-        let self_id = data
-            .get("self_id")
-            .and_then(unsigned_id)
-            .unwrap_or(0);
+        let self_id = data.get("self_id").and_then(unsigned_id).unwrap_or(0);
 
         Self {
             time,

@@ -67,7 +67,7 @@ Napcat ──WebSocket──> Receiver (server :27001)
 7. **轻量 cron 调度器**：手写 6 字段解析器（无外部 cron crate），支持 `* ? - , / L W #` 及月/周名称，`OnceLock<UnboundedSender>` + `tokio::select!`（mpsc recv + 1s interval），调度器运行在独立 tokio task 中。
 8. **优先级定向分发 + 消息阻断**：宿主通过 `Bus::publish_to()` 向指定 subscriber 定向推送消息（而非广播），按优先级降序遍历插件，若高优先级插件启用 `block_enabled` 则停止分发。**插件代码零修改**——SDK 内部透明使用预分配的 subscriber_id。
 9. **Sentinel 机制实现热重载**：`unsubscribe()` 将 subscriber 标记为 dead 并唤醒阻塞线程，`wait_pop()` 识别到哨兵 `__luo9_unsubscribed__` 后返回 `Err(BusError::Unsubscribed)`，插件循环自然退出，线程结束，`Arc<Library>` 释放后 `dlclose` 执行。
-10. **存活巡检兜住线程退出**：插件线程可能在宿主不知情时结束（`plugin_main` 返回或 panic 被捕获）。`plugin/watchdog.rs` 每 5 秒用 `PluginRuntime::is_alive()` 对账，把「线程已结束但仍标记为 active」的插件取消订阅并摘出分发列表，避免消息继续堆进无人消费的无界队列、也避免它的 `block_enabled` 继续截断后续插件。不自动重启（崩溃循环比退出更难排查），恢复交给人点「重载」。
+10. **存活巡检兜住线程退出**：插件线程可能在宿主不知情时结束（`plugin_main` 正常返回，或嵌入式运行时的 panic 被 `catch_unwind` 捕获；原生插件 panic 会在 C ABI 边界直接 abort）。`plugin/watchdog.rs` 每 5 秒用 `PluginRuntime::is_alive()` 对账，把「线程已结束但仍标记为 active」的插件取消订阅并摘出分发列表，避免消息继续堆进无人消费的无界队列、也避免它的 `block_enabled` 继续截断后续插件。不自动重启（崩溃循环比退出更难排查），恢复交给人点「重载」。
 
 ### 总线 Topic 一览
 
@@ -172,6 +172,7 @@ src/
 │   │   └── quickjs.rs   # QuickjsRuntime：嵌入 QuickJS
 │   ├── dispatch.rs      # 优先级分发：DISPATCH_LIST + publish_to 定向推送 + 阻断
 │   ├── watchdog.rs      # 插件存活巡检：线程退出即取消订阅并摘出分发列表（5s）
+│   ├── version.rs       # 插件版本查询：luo9_version → luo9_version_reply（5s 超时）
 │   ├── data.rs          # PluginData 枚举（Message | MetaEvent | Notice | Request）
 │   ├── sender.rs        # luo9_send 接收器，路由发送请求到 Sender
 │   └── task.rs          # luo9_task_miso 请求接收器 + 6 字段 cron 调度器（支持 ? L W #）+ TaskRegistry
@@ -280,16 +281,16 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 ## 技术债务
 
-1. **测试覆盖不均**：宿主侧 59 个单元测试，集中在 webui（22 个）、message/history（4 个，摘要与增量游标）、message/napcat（5 个）、connection/sender（5 个）、plugin/loader（5 个，命名与失败原因）、plugin/task（3 个）、plugin/manager（4 个，存活巡检、加载失败记录与未加载插件禁用）、plugin/runtime 与 plugin/bus（3 个）等；handler 仍无测试
+1. **测试覆盖不均**：宿主侧 59 个单元测试，集中在 webui（22 个）、message/history（4 个，摘要与增量游标）、message/napcat（5 个）、connection/sender（4 个）、plugin/loader（5 个，命名与失败原因）、plugin/task（3 个）、plugin/manager（4 个，存活巡检、加载失败记录与未加载插件禁用）、plugin/runtime 与 plugin/bus（3 个）等；handler 仍无测试
 2. **错误处理不统一**：三种模式并存——`LNErr`/`Box<dyn Error>`/`String`，应统一为 `LNErr`
-3. **无 rustfmt/clippy 配置**：缺乏统一的代码风格约束
+3. **无 rustfmt/clippy 配置文件**：CI 已跑 `cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings`（`.github/workflows/ci.yml`），但还没有 `rustfmt.toml` / `clippy.toml` 去固定细粒度规则
 
 ## FFI 接口约定
 
 插件必须导出 `plugin_main` 函数：
 
 ```c
-extern "C" fn plugin_main()  // 在独立线程中运行，panic 被 catch_unwind 捕获
+extern "C" fn plugin_main()  // 在独立线程中运行；panic 跨 C ABI 边界直接 abort，由 panic hook 记位置
 ```
 
 `luo9_core` 暴露的核心 FFI 函数：

@@ -363,3 +363,24 @@ fn test_select_update_candidates_只收已安装且落后的插件() {
     assert_eq!(candidates[1].1.version, "2.0.0");
 }
 
+// ── apply_config_patch ───────────────────────────────────────
+
+/// 配置页只提交自己管的字段：补丁里没有 webui.enabled 时必须保留原值，
+/// 勾掉复选框时才写回 false。
+#[test]
+fn config_patch_keeps_webui_enabled_unless_the_form_sends_it() {
+    let mut config: crate::config::LNConfig =
+        toml::from_str(include_str!("../../config/example.toml")).unwrap();
+    config.webui.enabled = true;
+
+    // 表单只改了宿主地址，没带 enabled → 原值保留
+    let patch: toml::Value = toml::from_str("[webui]\nhost = \"127.0.0.1\"\n").unwrap();
+    apply_config_patch(&mut config, patch).unwrap();
+    assert!(config.webui.enabled);
+    assert_eq!(config.webui.host, "127.0.0.1");
+
+    // 取消勾选 → 明确写成 false
+    let patch: toml::Value = toml::from_str("[webui]\nenabled = false\n").unwrap();
+    apply_config_patch(&mut config, patch).unwrap();
+    assert!(!config.webui.enabled);
+}

@@ -282,4 +282,3 @@ pub(crate) fn build_mirrored_urls(original: &str, mirrors: &[&str]) -> Vec<Strin
         .chain(std::iter::once(original.to_string()))
         .collect()
 }
-

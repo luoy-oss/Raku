@@ -42,8 +42,10 @@ impl LNContext {
         let config: LNConfig = LNConfig::load()?;
         utils::logger::init(&config.logging.level);
 
-        // 设置 panic hook，防止插件 panic 导致进程崩溃
-        // 插件是 extern "C" 函数，catch_unwind 无法捕获跨越 FFI 边界的 panic
+        // 设置 panic hook：任何线程 panic 都会先记下位置与消息。
+        // 隔离边界要说清：嵌入式运行时（.py/.jar/.js）的 panic 由各自的 catch_unwind 兜住，
+        // 线程结束后由存活巡检摘出分发链；原生插件的 plugin_main 是 extern "C"，
+        // panic 跨 C ABI 边界会直接 abort 进程，hook 只保证日志里看得清是谁、在哪崩的。
         std::panic::set_hook(Box::new(|panic_info| {
             let location = panic_info
                 .location()

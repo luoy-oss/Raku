@@ -1406,6 +1406,7 @@
       setCheck('cfg-auto-load', config.plugins.auto_load);
     }
     if (config.webui) {
+      setCheck('cfg-webui-enabled', config.webui.enabled);
       setVal('cfg-webui-host', config.webui.host);
       setVal('cfg-webui-port', config.webui.port);
       setVal('cfg-webui-token', config.webui.token);
@@ -1452,6 +1453,7 @@
         auto_load: getCheck('cfg-auto-load'),
       },
       webui: {
+        enabled: getCheck('cfg-webui-enabled'),
         host: getVal('cfg-webui-host'),
         port: parseInt(getVal('cfg-webui-port'), 10) || 27080,
         token: getVal('cfg-webui-token'),

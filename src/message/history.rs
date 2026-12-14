@@ -179,7 +179,10 @@ fn outbound_text(message: &Value) -> String {
     segments
         .iter()
         .map(|segment| {
-            let kind = segment.get("type").and_then(Value::as_str).unwrap_or("unknown");
+            let kind = segment
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
             match kind {
                 "text" => segment
                     .get("data")
@@ -244,7 +247,16 @@ mod tests {
     fn snapshot_returns_only_newer_records_and_advances_cursor() {
         let start = snapshot(None).1;
         for (id, text) in [(900001, "第一条"), (900002, "第二条")] {
-            push(Direction::In, ChatKind::Group, 100, 200, "测试", id, text, 1);
+            push(
+                Direction::In,
+                ChatKind::Group,
+                100,
+                200,
+                "测试",
+                id,
+                text,
+                1,
+            );
         }
         let (records, last_seq) = snapshot(Some(start));
         let ours: Vec<u64> = records

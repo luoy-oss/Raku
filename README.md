@@ -73,7 +73,8 @@ SDK 同步查询请在插件工作线程使用 `luo9_sdk::napcat::ApiClient`。
 
 ### 插件存活巡检
 
-插件线程可能在没有任何告警的情况下结束：`plugin_main` 自己返回，或者 panic 被宿主捕获。
+插件线程可能在没有任何告警的情况下结束：`plugin_main` 自己返回，或者嵌入式运行时的 panic 被 `catch_unwind` 捕获
+（原生插件的 panic 会按 Rust 的 C ABI 规则直接 abort，进程退出前由 panic hook 记下位置）。
 宿主每 5 秒对账一次（`src/plugin/watchdog.rs`），把已经没人消费的插件取消订阅、摘出优先级分发列表——
 否则消息会继续堆进它的无界队列，它的 `block_enabled` 还会继续截断后面的插件。
 

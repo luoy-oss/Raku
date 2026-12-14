@@ -129,11 +129,6 @@ impl PluginManager {
         self.plugin_infos.iter().find(|p| p.name == name)
     }
 
-    /// 按名称获取可变插件信息
-    pub fn get_plugin_info_mut(&mut self, name: &str) -> Option<&mut PluginInfo> {
-        self.plugin_infos.iter_mut().find(|p| p.name == name)
-    }
-
     /// 按名称更新插件版本
     pub fn update_plugin_version(&mut self, name: &str, version: &str) {
         if let Some(info) = self.plugin_infos.iter_mut().find(|p| p.name == name) {
@@ -348,8 +343,8 @@ impl PluginManager {
 
     /// 摘除已退出的插件，返回本轮被摘除的插件名
     ///
-    /// 插件线程可能在宿主不知情的情况下结束：`plugin_main` 自己返回，或者 panic 被
-    /// `catch_unwind` 捕获。此时它仍是分发列表里的活跃成员，消息会继续投进一个没人消费的
+    /// 插件线程可能在宿主不知情的情况下结束：`plugin_main` 自己返回，或者嵌入式运行时的
+    /// panic 被 `catch_unwind` 兜住后线程结束。此时它仍是分发列表里的活跃成员，消息会继续投进一个没人消费的
     /// 无界队列；如果它还开着 `block_enabled`，后面的插件就再也收不到消息。
     ///
     /// 这里做三件事：取消订阅、标记 inactive、重建分发列表。**句柄保留**——动态库与文件路径
@@ -405,16 +400,6 @@ impl PluginManager {
         } else {
             Err(format!("插件 {name} 不存在"))
         }
-    }
-
-    /// 获取统计信息
-    pub fn get_stats(&self) -> String {
-        let active = self.handles.values().filter(|h| h.active).count();
-        format!(
-            "插件统计: 总数={}, 活跃={}",
-            self.plugin_infos.len(),
-            active
-        )
     }
 
     /// 更新插件消息统计

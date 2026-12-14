@@ -58,9 +58,11 @@ let future = message.raw_event.get("future_napcat_field");
 - [ ] 真实 NapCat WebSocket 样本联调：图片、语音、视频、文件、合并转发、JSON/XML 卡片、扩展通知。
 - [ ] SDK 侧跟进：`MessagePayload` 暴露 `raw_event`，并为强类型段补文档。
 
-## 本轮未采纳的分支内容
+## CI 基线
 
-`.github/workflows/ci.yml`（`cargo fmt --check` + `cargo test` + `cargo clippy -D warnings`）
-没有并入：本仓当前基线不是绿的——`cargo fmt --check` 在 `src/webui.rs:1350` 有差异，
-`cargo clippy --all-targets -- -D warnings` 有 10 处既有报错（例如 `src/lib.rs:108` 可折叠 if）。
-直接启用会得到一条永远红的流水线。正确顺序是先单独清理基线，再启用该 workflow。
+`.github/workflows/ci.yml` 已启用：`cargo fmt --check` + `cargo clippy --all-targets -- -D warnings`
++ `cargo test`，只跑默认 feature（嵌入式运行时依赖按需在本地开）。
+
+启用前先清理了基线：`cargo fmt` 统一了 13 处既有格式差异，`cargo clippy` 当时已无报错。
+之前这段写的是「格式检查在一个单文件的 WebUI 模块里有差异、clippy 有 10 处报错」——
+WebUI 在 2026-12-10 已拆成 `src/webui/` 多文件模块，那段结论随文件一起失效了。
