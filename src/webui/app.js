@@ -69,6 +69,7 @@
     initTabs();
     initUpload();
     initLogs();
+    initMessages();
     initConfirm();
     initDownloadProgress();
     initVisibilityHandler();
@@ -108,6 +109,8 @@
         if (btn.dataset.tab === 'mirrors') refreshMirrors();
         // 切换到定时任务时加载
         if (btn.dataset.tab === 'tasks') refreshTasks();
+        // 切换到消息页时重新拉整份流水
+        if (btn.dataset.tab === 'messages') refreshMessages(true);
       });
     });
   }
@@ -299,6 +302,104 @@
       activeEl.textContent = active;
     }
   }
+
+  // ── 消息流水 ───────────────────────────
+  let messageSeq = 0;
+  let messageRecords = [];
+
+  function initMessages() {
+    const auto = document.getElementById('msg-auto-refresh');
+    const direction = document.getElementById('msg-direction');
+    const keyword = document.getElementById('msg-keyword');
+    if (auto) auto.addEventListener('change', () => { if (auto.checked) refreshMessages(false); });
+    if (direction) direction.addEventListener('change', renderMessages);
+    if (keyword) keyword.addEventListener('input', renderMessages);
+
+    // 只在「消息」页可见、开着自动刷新、页面在前台时轮询
+    setInterval(() => {
+      const panel = document.getElementById('tab-messages');
+      if (!panel || !panel.classList.contains('active')) return;
+      if (auto && !auto.checked) return;
+      if (document.hidden) return;
+      refreshMessages(false);
+    }, 3000);
+  }
+
+  // reset 为 true 时清空本地游标，重新拉整份缓冲（切换标签页时用）
+  async function refreshMessages(reset) {
+    const list = document.getElementById('msg-list');
+    const empty = document.getElementById('messages-empty');
+    if (!list || !empty) return;
+    if (reset) {
+      messageSeq = 0;
+      messageRecords = [];
+    }
+    try {
+      const resp = await fetch(apiUrl(`/api/messages?after=${messageSeq}`));
+      const data = await resp.json();
+      if (Array.isArray(data.records) && data.records.length > 0) {
+        messageRecords = messageRecords.concat(data.records).slice(-200);
+      }
+      if (typeof data.last_seq === 'number') messageSeq = data.last_seq;
+      renderMessages();
+    } catch (e) {
+      console.error('获取消息流水失败:', e);
+    }
+  }
+
+  function renderMessages() {
+    const list = document.getElementById('msg-list');
+    const empty = document.getElementById('messages-empty');
+    if (!list || !empty) return;
+
+    const direction = document.getElementById('msg-direction')?.value || '';
+    const keyword = (document.getElementById('msg-keyword')?.value || '').trim().toLowerCase();
+    const rows = messageRecords.filter(record => {
+      if (direction && record.direction !== direction) return false;
+      if (!keyword) return true;
+      return String(record.peer_id).includes(keyword)
+        || String(record.sender_id).includes(keyword)
+        || (record.sender_name || '').toLowerCase().includes(keyword)
+        || (record.text || '').toLowerCase().includes(keyword);
+    });
+
+    const count = document.getElementById('messages-count');
+    if (count) count.textContent = messageRecords.length;
+
+    if (rows.length === 0) {
+      list.innerHTML = '';
+      empty.style.display = '';
+      return;
+    }
+    empty.style.display = 'none';
+
+    // 只有原本贴着底部才自动滚动，避免打断向上翻看
+    const stick = list.scrollHeight - list.scrollTop - list.clientHeight < 24;
+    list.innerHTML = rows.map(record => {
+      const dirLabel = record.direction === 'in' ? '收到' : '发出';
+      const chatLabel = record.chat === 'group' ? '群聊' : '私聊';
+      const sender = record.direction === 'in'
+        ? (record.sender_name || String(record.sender_id))
+        : '洛玖';
+      const text = record.text || '[非文本消息]';
+      return `<div class="msg-item msg-${record.direction}">
+        <span class="msg-dir">${dirLabel}</span>
+        <span class="msg-badge">${chatLabel} ${record.peer_id}</span>
+        <span class="msg-sender" title="${esc(sender)}">${esc(sender)}</span>
+        <span class="msg-text" title="${esc(text)}">${esc(text)}</span>
+        <span class="msg-time">${formatClock(record.time)}</span>
+      </div>`;
+    }).join('');
+    if (stick) list.scrollTop = list.scrollHeight;
+  }
+
+  function formatClock(timestamp) {
+    if (!timestamp) return '--:--:--';
+    return new Date(timestamp * 1000).toLocaleTimeString('zh-CN', { hour12: false });
+  }
+
+  // 供页面上的「刷新」按钮调用
+  window.refreshMessages = refreshMessages;
 
   // ── 定时任务 ───────────────────────────
   function shorten(text, max) {

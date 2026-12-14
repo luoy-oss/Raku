@@ -156,6 +156,33 @@ data: {"plugin_name":"example","status":"success","message":"安装成功","prog
 
 增量获取日志（`?after=N`）。
 
+### GET /api/messages
+
+增量获取最近收到与发出的消息（`?after=N`，语义与 `/api/logs` 一致）。
+
+缓冲只存在内存里，保留最近 200 条，重启后清空。
+
+```json
+{
+  "records": [
+    {
+      "seq": 12,
+      "direction": "in",
+      "chat": "group",
+      "peer_id": 123456,
+      "sender_id": 10001,
+      "sender_name": "群名片或昵称",
+      "message_id": 456,
+      "text": "折叠空白并截断到 180 字的消息摘要",
+      "time": 1797000000
+    }
+  ],
+  "last_seq": 12
+}
+```
+
+`direction` 取 `in`（NapCat 推给宿主）或 `out`（宿主经 NapCat 发出），`chat` 取 `group` 或 `private`。
+
 ### GET /api/tasks
 
 列出 cron 调度器里当前生效的定时任务（任务由插件通过 `luo9_task_miso` 注册）。

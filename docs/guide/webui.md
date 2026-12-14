@@ -41,6 +41,12 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 实时查看机器人日志，支持增量加载和自动滚动。
 
+### 💬 消息流水
+
+显示宿主最近收到和发出的 200 条消息：方向、群聊/私聊、群号或对方 QQ 号、发送者、摘要与时间。
+支持按方向筛选、关键词搜索和自动刷新。缓冲只在内存里，重启后清空。
+
+
 ### ⚙️ 配置编辑
 
 在线编辑 TOML 配置文件，保存后自动生效。
@@ -68,6 +74,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 | `/api/plugins/install/{name}` | POST | 从商店安装 | 是 |
 | `/api/plugins/update-all` | POST | 一键更新已安装插件 | 是 |
 | `/api/logs` | GET | 获取日志 | 是 |
+| `/api/messages` | GET | 最近收发消息 | 是 |
 | `/api/config` | GET/PUT | 获取/更新配置 | 是 |
 | `/api/config/raw` | GET/PUT | 原始 TOML | 是 |
 | `/api/download-progress` | GET | 下载进度 SSE | 是 |

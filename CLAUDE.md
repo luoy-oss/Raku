@@ -154,6 +154,7 @@ src/
 │   └── request.rs       # 请求处理 → plugin::dispatch_request()
 ├── event/napcat.rs      # PostType, MetaEvent, Status 类型定义
 ├── message/napcat.rs    # MsgType, Message, Sender, Anonymous, MessageSegment 完整定义
+├── message/history.rs   # 收发消息的内存环形缓冲（最近 200 条，供 WebUI 增量读取）
 ├── notice/napcat.rs     # NoticeType, Notice, FileInfo, HonorType 完整定义
 ├── request/napcat.rs    # RequestType, GroupRequestSubType, Request 定义
 ├── plugin/
@@ -183,10 +184,11 @@ src/
 │   ├── config_api.rs    # 配置读写与运行日志查询
 │   ├── system.rs        # 下载进度 SSE 与进程重启
 │   ├── tasks.rs         # 定时任务列表、手动触发与取消
+│   ├── messages.rs      # 最近收发消息的增量读取（/api/messages）
 │   ├── tests.rs         # WebUI 单元测试
 │   ├── index.html       # WebUI 主页面
 │   ├── style.css        # 可爱风格样式（粉彩配色 + 动效）
-│   └── app.js           # 前端逻辑（标签切换/插件管理/日志查看）
+│   └── app.js           # 前端逻辑（标签切换/插件管理/日志查看/消息流水）
 └── utils/logger.rs      # tracing-subscriber 初始化 + 全局日志缓冲区（供 WebUI）
 ```
 
@@ -241,6 +243,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 | `/api/plugins/install/{name}` | POST | 从注册表下载安装插件 | 是 |
 | `/api/registry` | GET | 获取可用插件列表（含 tags、sdk_version） | 是 |
 | `/api/logs` | GET | 增量获取日志（`?after=N`） | 是 |
+| `/api/messages` | GET | 最近收到与发出的消息（`?after=N`） | 是 |
 | `/api/tasks` | GET | 调度器中的定时任务列表 | 是 |
 | `/api/tasks/{name}/trigger` | POST | 立即触发一次定时任务 | 是 |
 | `/api/tasks/{name}` | DELETE | 取消定时任务 | 是 |
@@ -277,7 +280,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 ## 技术债务
 
-1. **测试覆盖不均**：宿主侧 55 个单元测试，集中在 webui（22 个）、message/napcat（5 个）、connection/sender（5 个）、plugin/loader（5 个，命名与失败原因）、plugin/task（3 个）、plugin/manager（4 个，存活巡检、加载失败记录与未加载插件禁用）、plugin/runtime 与 plugin/bus（3 个）等；handler 仍无测试
+1. **测试覆盖不均**：宿主侧 59 个单元测试，集中在 webui（22 个）、message/history（4 个，摘要与增量游标）、message/napcat（5 个）、connection/sender（5 个）、plugin/loader（5 个，命名与失败原因）、plugin/task（3 个）、plugin/manager（4 个，存活巡检、加载失败记录与未加载插件禁用）、plugin/runtime 与 plugin/bus（3 个）等；handler 仍无测试
 2. **错误处理不统一**：三种模式并存——`LNErr`/`Box<dyn Error>`/`String`，应统一为 `LNErr`
 3. **无 rustfmt/clippy 配置**：缺乏统一的代码风格约束
 

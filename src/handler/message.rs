@@ -16,6 +16,7 @@ pub fn handle_message(message: Message) -> Result<()> {
                 return Err(LNErr::InvalidMessage);
             }
 
+            crate::message::history::record_inbound(&message);
             dispatch_message(message);
         }
         _ => {
