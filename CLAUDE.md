@@ -125,10 +125,11 @@ Napcat ──WebSocket──> Receiver（监听 ws_client_port，示例 :7000）
 
 1. **加载**：宿主为每个插件预创建 subscriber（各 topic），通过 `luo9_init_subscribers` FFI 传递 ID，插件的 SDK 内部透明使用预分配 ID
 2. **优先级分发**：宿主按 priority 降序遍历插件，使用 `publish_to` 定向推送，若插件启用 `block_enabled` 则停止分发
-3. **禁用**：调用 `unsubscribe_all()` 标记 dead + 唤醒线程 → 插件 `wait_pop` 收到 sentinel `__luo9_unsubscribed__` → 循环退出 → 线程结束 → `Arc<Library>` 释放 → `dlclose`
-4. **热重载**：禁用后重新加载 .dll/.so，创建新 subscriber，spawn 新线程
+3. **禁用**：`PluginLifecycle` 事务内调用 `PluginManager::begin_stop()`：调用 `unsubscribe_all()` 标记 dead + 唤醒线程，立即标记 inactive、摘出句柄并刷新分发列表；随后在管理器锁之外、阻塞线程池中等待线程退出（普通禁用最多 500ms，替换/删除/重载前最多 5s）
+4. **热重载**：`PluginLifecycle::reload()` 在锁内解析路径并摘出句柄，锁外等待退出（超时则取消并保留旧文件），再重新加载 .dll/.so，创建新 subscriber，spawn 新线程
 5. **存活巡检**：`PluginManager::reap_dead_plugins()` 每 5 秒被 watchdog 驱动一次，线程已结束的插件标记 inactive 并重建分发列表；句柄保留，所以「重载」仍能按原路径拉起新实例，WebUI 对该状态显示「⚠ 未运行」
 6. **加载失败是一等状态**：`PluginLoader::load_all()` 返回 `LoadReport`（成功项 + `LoadFailure`），失败原因按类型记录（缺 `plugin_main`、feature 未启用、白名单未列、运行时初始化失败）；`PluginManager` 按插件名保存，重载成功后清除，WebUI 显示「ⓘ 加载失败」并就地写明原因
+7. **换版不阻塞列表**：等待线程退出期间不持有 `GLOBAL_PLUGIN_MANAGER`，WebUI 的 `/api/plugins` 与 `/api/plugins/stats` 仍可正常返回；更新、安装、删除、重载共用独立生命周期事务锁串行，强制停止超时会中止文件替换/删除，旧文件与 `.versions.json` 保持不变
 
 配置通过主配置文件 `[[plugins.plugins]]` 持久化，包含 `name`、`priority`、`block_enabled` 字段。
 
@@ -160,7 +161,8 @@ src/
 ├── plugin/
 │   ├── mod.rs           # 插件系统入口：initialize(), priority_dispatch_*()
 │   ├── bus.rs           # FFI 总线封装，topic 常量，TopicReceiver（可停止的接收循环）
-│   ├── manager.rs       # PluginManager：生命周期管理、启用/禁用/热重载、摘除已退出插件
+│   ├── manager.rs       # PluginManager：状态管理、启用、禁用阶段一与摘除已退出插件
+│   ├── lifecycle.rs     # PluginLifecycle 事务：串行启停/换版，在管理器锁外有界等待线程退出
 │   ├── handle.rs        # PluginHandle：运行时句柄（Box<dyn PluginRuntime>）
 │   ├── loader.rs        # PluginLoader：扫描 .dll/.so/.py/.jar/.js，返回 LoadReport（成功项 + LoadFailure），插件名口径的唯一来源
 │   ├── runtime.rs       # PluginRuntime trait：start/stop(timeout)/is_alive 抽象
@@ -282,7 +284,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 ## 技术债务
 
-1. **测试覆盖不均**：宿主侧 72 个单元测试，集中在 webui（29 个）、message/history（4 个，摘要与增量游标）、message/napcat（5 个）、connection/sender（4 个）、plugin/loader（6 个，命名、失败原因与文件定位）、plugin/task（7 个，同名覆盖、按名取消、到期匹配、下次触发时间与日期修饰符）、plugin/manager（5 个，存活巡检、加载失败记录、未加载插件禁用与重载路径）、plugin/sender（2 个）等；handler 仍无测试
+1. **测试覆盖不均**：宿主侧 77 个单元测试，集中在 webui（32 个）、message/history（4 个，摘要与增量游标）、message/napcat（5 个）、connection/sender（4 个）、plugin/loader（6 个，命名、失败原因与文件定位）、plugin/task（7 个，同名覆盖、按名取消、到期匹配、下次触发时间与日期修饰符）、plugin/manager（5 个，存活巡检、加载失败记录、未加载插件禁用与重载路径）、plugin/lifecycle（2 个，等待退出不持有管理器锁、超时结果明确）、plugin/sender（2 个）等；handler 仍无测试
 2. **错误处理不统一**：三种模式并存——`LNErr`/`Box<dyn Error>`/`String`，应统一为 `LNErr`
 3. **无 rustfmt/clippy 配置文件**：仓库已移除 CI 工作流（`.github/workflows/ci.yml`），质量检查需本地手动执行 `cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings`，也还没有 `rustfmt.toml` / `clippy.toml` 去固定细粒度规则
 

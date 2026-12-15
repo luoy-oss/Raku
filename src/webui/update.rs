@@ -3,6 +3,7 @@
 //! 下载、禁用旧实例、原子替换文件、按原状态重新加载都收在 `update_installed_plugin`，
 //! HTTP 处理器只负责解析请求与映射错误。批量入口顺序调用同一个函数，避免出现第二套
 //! 换版逻辑；新版本先完整下载成功，再动旧文件，下载失败时已安装版本保持原样。
+//! 等待插件线程退出在生命周期事务锁与管理器锁之外完成，不会阻塞 WebUI 的插件列表。
 
 use super::mirrors::*;
 use super::plugins::*;
@@ -62,8 +63,9 @@ pub(crate) enum UpdateError {
 /// 把已安装插件换到指定版本。
 ///
 /// 这是唯一的换版写路径：先完整下载新版字节（失败则旧插件与运行实例都不动），
-/// 再禁用启用中的实例并等待线程退出（释放 DLL 锁），然后用临时文件原子替换旧文件，
-/// 最后按原状态重新加载。直接覆盖正在加载的库是不安全的。
+/// 再进入生命周期事务强制停止运行实例，然后用临时文件原子替换旧文件，最后按原状态重新加载。
+/// 等待线程退出发生在生命周期事务锁与管理器锁之外，并有 5 秒上限；超时会中止替换，
+/// 旧文件和版本记录保持原样。直接覆盖正在加载的库是不安全的。
 pub(crate) async fn update_installed_plugin(
     state: &WebuiState,
     name: &str,
@@ -71,12 +73,9 @@ pub(crate) async fn update_installed_plugin(
     version: &RegistryVersion,
 ) -> Result<UpdateOutcome, UpdateError> {
     let dir = PathBuf::from(&state.plugin_dir);
-    let enabled_path = find_enabled_file(&dir, name);
-    let disabled_path = find_disabled_file(&dir, name);
-    if enabled_path.is_none() && disabled_path.is_none() {
+    if find_enabled_file(&dir, name).is_none() && find_disabled_file(&dir, name).is_none() {
         return Err(UpdateError::NotInstalled);
     }
-    let was_enabled = enabled_path.is_some();
 
     // 版本记录比文件名可靠：文件名里没有版本号
     let installed_version = load_installed_versions(&state.plugin_dir)
@@ -96,16 +95,30 @@ pub(crate) async fn update_installed_plugin(
         .await
         .map_err(UpdateError::Failed)?;
 
-    // 启用中的插件先禁用（强制等待线程退出，确保 DLL 解锁）
-    if was_enabled {
-        let mut manager = crate::plugin::GLOBAL_PLUGIN_MANAGER.lock().await;
-        match manager.disable_plugin(name, true).await {
-            Ok(message) => info!("{message}"),
-            Err(error) if !error.contains("已经是禁用状态") => {
-                return Err(UpdateError::Failed(format!("禁用插件失败: {error}")));
-            }
-            Err(error) => warn!("插件 {name} 运行时状态: {error}"),
-        }
+    // 从停止等待到重新加载之间持有生命周期事务锁，避免两个换版/删除操作交叉
+    let lifecycle = crate::plugin::PluginLifecycle::lock().await;
+
+    // 下载期间插件目录可能被别处改动，进入事务后重新确认目标与版本
+    let enabled_path = find_enabled_file(&dir, name);
+    let disabled_path = find_disabled_file(&dir, name);
+    if enabled_path.is_none() && disabled_path.is_none() {
+        return Err(UpdateError::NotInstalled);
+    }
+    let was_enabled = enabled_path.is_some();
+    let installed_version = load_installed_versions(&state.plugin_dir)
+        .get(name)
+        .cloned();
+    if installed_version.as_deref() == Some(version.version.as_str()) {
+        return Ok(UpdateOutcome::Unchanged(format!(
+            "插件 {name} 已经是 v{}，无需更新",
+            version.version
+        )));
+    }
+
+    // 强制停止：等待在管理器锁之外完成；超时则中止，旧文件与版本记录保持不变
+    match lifecycle.stop_for_replace(name).await {
+        Ok(message) => info!("{message}"),
+        Err(error) => return Err(UpdateError::Failed(error)),
     }
 
     let old_paths: Vec<PathBuf> = enabled_path
@@ -128,7 +141,7 @@ pub(crate) async fn update_installed_plugin(
     let config_entries = crate::config::LNConfig::load()
         .map(|config| config.plugins.plugins)
         .unwrap_or_default();
-    let text = match crate::plugin::enable_plugin(name, &target, &config_entries).await {
+    let text = match lifecycle.enable(name, &target, &config_entries).await {
         Ok(message) => {
             info!("插件 {name} 已重新加载: {message}");
             format!("插件 {name} v{} 更新成功并已加载", version.version)

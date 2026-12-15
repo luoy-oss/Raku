@@ -4,6 +4,7 @@ pub mod data;
 pub mod dispatch;
 pub mod embedded;
 pub mod handle;
+pub mod lifecycle;
 pub mod loader;
 pub mod manager;
 pub mod native_runtime;
@@ -18,6 +19,7 @@ pub use dispatch::{
     priority_dispatch_message, priority_dispatch_meta_event, priority_dispatch_notice,
     priority_dispatch_request, update_dispatch_list,
 };
+pub use lifecycle::PluginLifecycle;
 pub use loader::PluginLoader;
 pub use manager::{GLOBAL_PLUGIN_MANAGER, PluginInfo, PluginManager, init_global_manager};
 
@@ -198,8 +200,15 @@ pub async fn enable_plugin(
     path: &std::path::Path,
     config_entries: &[crate::config::PluginEntry],
 ) -> Result<String, String> {
-    let mut manager = GLOBAL_PLUGIN_MANAGER.lock().await;
-    manager.enable_plugin(name, path, config_entries).await
+    PluginLifecycle::lock()
+        .await
+        .enable(name, path, config_entries)
+        .await
+}
+
+/// 禁用插件（等待线程退出时不持有管理器锁）
+pub async fn disable_plugin(name: &str) -> Result<String, String> {
+    PluginLifecycle::lock().await.disable(name).await
 }
 
 /// 热重载插件（禁用后重新加载）
@@ -208,8 +217,8 @@ pub async fn reload_plugin(
     plugin_dir: &std::path::Path,
     config_entries: &[crate::config::PluginEntry],
 ) -> Result<String, String> {
-    let mut manager = GLOBAL_PLUGIN_MANAGER.lock().await;
-    manager
-        .reload_plugin(name, plugin_dir, config_entries)
+    PluginLifecycle::lock()
+        .await
+        .reload(name, plugin_dir, config_entries)
         .await
 }

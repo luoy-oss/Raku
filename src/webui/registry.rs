@@ -293,22 +293,22 @@ pub(crate) async fn api_plugin_install(
         };
 
     let dir = PathBuf::from(&state.plugin_dir);
-    let enabled = find_enabled_file(&dir, &name);
-    let disabled = find_disabled_file(&dir, &name);
-    if enabled.is_some() {
-        let mut manager = crate::plugin::GLOBAL_PLUGIN_MANAGER.lock().await;
-        match manager.disable_plugin(&name, true).await {
-            Ok(message) => info!("{message}"),
-            Err(error) if !error.contains("已经是禁用状态") && !error.contains("未在运行") =>
-            {
-                let message = format!("卸载旧插件失败: {error}");
-                super::update::announce_progress(&state, &name, "error", &message);
-                return json_err(StatusCode::INTERNAL_SERVER_ERROR, &message);
-            }
-            Err(error) => warn!("插件 {name} 运行时状态: {error}"),
+
+    // 从停止等待到重新加载之间持有生命周期事务锁，避免与更新/删除交叉
+    let lifecycle = crate::plugin::PluginLifecycle::lock().await;
+
+    // 替换任何旧文件前先强制停止运行实例；等待在管理器锁之外，超时则中止安装
+    match lifecycle.stop_for_replace(&name).await {
+        Ok(message) => info!("{message}"),
+        Err(error) => {
+            let message = format!("卸载旧插件失败: {error}");
+            super::update::announce_progress(&state, &name, "error", &message);
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, &message);
         }
     }
 
+    let enabled = find_enabled_file(&dir, &name);
+    let disabled = find_disabled_file(&dir, &name);
     let old_paths: Vec<PathBuf> = enabled.into_iter().chain(disabled).collect();
     let target = match replace_plugin_file(&dir, &asset_name, &bytes, &old_paths) {
         Ok(target) => target,
@@ -323,7 +323,7 @@ pub(crate) async fn api_plugin_install(
     let config_entries = crate::config::LNConfig::load()
         .map(|config| config.plugins.plugins)
         .unwrap_or_default();
-    match crate::plugin::enable_plugin(&name, &target, &config_entries).await {
+    match lifecycle.enable(&name, &target, &config_entries).await {
         Ok(message) => {
             info!("插件 {name} 已自动加载: {message}");
             let text = format!("插件 {name} v{} 安装成功并已加载", version.version);

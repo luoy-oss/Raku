@@ -207,18 +207,26 @@ impl LNContext {
             let _ = retry_task.await;
         }
 
-        // 禁用所有插件
-        let mut manager = plugin::GLOBAL_PLUGIN_MANAGER.lock().await;
-        let plugins = manager.get_all_plugins().to_vec();
-        for plugin_info in plugins {
-            if plugin_info.active {
-                info!("正在禁用插件: {}", plugin_info.name);
-                match manager.disable_plugin(&plugin_info.name, false).await {
-                    Ok(msg) => info!("{}", msg),
-                    Err(e) => warn!("禁用插件 {} 失败: {}", plugin_info.name, e),
-                }
+        // 禁用所有插件：等待线程退出时不能占住管理器锁，否则 WebUI 会读不到列表
+        let active_names: Vec<String> = {
+            let manager = plugin::GLOBAL_PLUGIN_MANAGER.lock().await;
+            manager
+                .get_all_plugins()
+                .iter()
+                .filter(|plugin_info| plugin_info.active)
+                .map(|plugin_info| plugin_info.name.clone())
+                .collect()
+        };
+        let lifecycle = plugin::PluginLifecycle::lock().await;
+        for name in active_names {
+            info!("正在禁用插件: {}", name);
+            match lifecycle.disable(&name).await {
+                Ok(msg) => info!("{}", msg),
+                Err(e) => warn!("禁用插件 {} 失败: {}", name, e),
             }
         }
+        drop(lifecycle);
+        let mut manager = plugin::GLOBAL_PLUGIN_MANAGER.lock().await;
         manager.clear();
         drop(manager);
 

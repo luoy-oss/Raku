@@ -62,8 +62,9 @@ pub(crate) async fn api_plugin_enable(
         .trim_end_matches(".disabled")
         .to_string();
     let enabled_path = dir.join(&original_name);
+    let lifecycle = crate::plugin::PluginLifecycle::lock().await;
 
-    // 重命名文件
+    // 重命名文件：与运行时加载放在同一个生命周期事务里，避免和更新/删除交叉
     if let Err(e) = fs::rename(&disabled_path, &enabled_path) {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, &format!("启用失败: {e}"));
     }
@@ -74,7 +75,10 @@ pub(crate) async fn api_plugin_enable(
         .as_ref()
         .map(|c| c.plugins.plugins.clone())
         .unwrap_or_default();
-    match crate::plugin::enable_plugin(&name, &enabled_path, &config_entries).await {
+    match lifecycle
+        .enable(&name, &enabled_path, &config_entries)
+        .await
+    {
         Ok(msg) => {
             info!("{}", msg);
             json_ok(&format!("插件 {name} 已启用并加载"))
@@ -104,21 +108,15 @@ pub(crate) async fn api_plugin_disable(
         .to_string();
     let disabled_path = dir.join(format!("{file_name}.disabled"));
 
-    // 运行时禁用（取消订阅，等待线程退出，释放 DLL 锁）
-    {
-        let mut manager = crate::plugin::GLOBAL_PLUGIN_MANAGER.lock().await;
-        match manager.disable_plugin(&name, false).await {
-            Ok(msg) => info!("{}", msg),
-            Err(e) => {
-                // 如果不是"已经禁用"的错误，则中止文件重命名
-                if !e.contains("已经是禁用状态") {
-                    return json_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        &format!("运行时禁用失败: {e}"),
-                    );
-                }
-                warn!("插件 {} 运行时状态: {}", name, e);
-            }
+    // 运行时禁用：在生命周期事务里等线程退出（最多 500ms），等待不占用管理器锁
+    let lifecycle = crate::plugin::PluginLifecycle::lock().await;
+    match lifecycle.disable(&name).await {
+        Ok(msg) => info!("{msg}"),
+        Err(e) => {
+            return json_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("运行时禁用失败: {e}"),
+            );
         }
     }
 
@@ -309,16 +307,18 @@ pub(crate) async fn api_plugin_delete(
         return json_err(StatusCode::NOT_FOUND, &format!("未找到插件 {name}"));
     }
 
-    // 如果插件是启用状态，先运行时卸载（取消订阅、强制等待线程退出、释放 DLL 锁）
+    // 如果插件是启用状态，先在生命周期事务里卸载：等待线程退出有 5 秒上限，
+    // 超时直接中止删除，避免删掉仍在使用的插件文件。
+    let lifecycle = crate::plugin::PluginLifecycle::lock().await;
     if enabled.is_some() {
-        let mut manager = crate::plugin::GLOBAL_PLUGIN_MANAGER.lock().await;
-        match manager.disable_plugin(&name, true).await {
-            Ok(msg) => info!("{}", msg),
+        match lifecycle.stop_for_replace(&name).await {
+            Ok(msg) => info!("{msg}"),
             Err(e) => {
-                if !e.contains("已经是禁用状态") {
-                    warn!("插件 {} 运行时卸载失败: {}", name, e);
-                    // 继续尝试删除文件
-                }
+                warn!("插件 {} 运行时卸载失败: {}", name, e);
+                return json_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("卸载插件 {name} 失败: {e}"),
+                );
             }
         }
     }

@@ -109,11 +109,12 @@
 ### POST /api/plugins/{name}/update?version=xxx
 
 更新已安装插件；`version` 省略时更新到注册表中的最新稳定版，指定 `0.1.0-beta.N` 这类测试版时会按需拉取 release 列表。进度通过 `/api/download-progress` 推送。
+替换旧文件前最多等待插件线程退出 5 秒；超时返回 500 与中文错误，旧插件文件及 `.versions.json` 不变。等待期间 `GET /api/plugins` 与 `GET /api/plugins/stats` 仍可正常响应。
 
 ### POST /api/plugins/update-all
 
 一键把已安装插件升到注册表里的最新稳定版（测试版仍走单插件 `?version=`）。注册表只拉取一次，
-候选按插件名排序串行更新；单个插件失败不会中断批次，失败原因随结果返回。
+候选按插件名排序串行更新；单个插件失败不会中断批次，失败原因随结果返回。单个插件强制停止超时只记为该插件失败，不修改它的旧文件与版本记录。
 
 ```json
 {
