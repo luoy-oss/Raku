@@ -64,8 +64,8 @@ pub(crate) enum UpdateError {
 ///
 /// 这是唯一的换版写路径：先完整下载新版字节（失败则旧插件与运行实例都不动），
 /// 再进入生命周期事务强制停止运行实例，然后用临时文件原子替换旧文件，最后按原状态重新加载。
-/// 等待线程退出发生在生命周期事务锁与管理器锁之外，并有 5 秒上限；超时会中止替换，
-/// 旧文件和版本记录保持原样。直接覆盖正在加载的库是不安全的。
+/// 等待线程退出发生在生命周期事务锁与管理器锁之外，最多等 5 秒；即使旧线程没有响应取消，
+/// 也继续重命名旧文件并加载新实例（旧线程留在后台收尾），避免不处理退订的插件导致无法更新。
 pub(crate) async fn update_installed_plugin(
     state: &WebuiState,
     name: &str,
@@ -115,11 +115,22 @@ pub(crate) async fn update_installed_plugin(
         )));
     }
 
-    // 强制停止：等待在管理器锁之外完成；超时则中止，旧文件与版本记录保持不变
-    match lifecycle.stop_for_replace(name).await {
-        Ok(message) => info!("{message}"),
-        Err(error) => return Err(UpdateError::Failed(error)),
+    // 强制停止：等待在管理器锁之外完成；旧线程不退出也继续替换，交由后台收尾
+    let stop_report = lifecycle
+        .stop_for_replace(name)
+        .await
+        .map_err(UpdateError::Failed)?;
+    let old_thread_running = !stop_report.exited;
+    if old_thread_running {
+        warn!("{}；继续替换插件文件并加载新实例", stop_report.message);
+    } else {
+        info!("{}", stop_report.message);
     }
+    let zombie_note = if old_thread_running {
+        "（旧实例线程未在 5 秒内退出，已在后台收尾；建议重启宿主清理）"
+    } else {
+        ""
+    };
 
     let old_paths: Vec<PathBuf> = enabled_path
         .iter()
@@ -133,7 +144,7 @@ pub(crate) async fn update_installed_plugin(
 
     if !was_enabled {
         return Ok(UpdateOutcome::Updated(format!(
-            "插件 {name} v{} 更新成功（插件处于禁用状态，未加载）",
+            "插件 {name} v{} 更新成功（插件处于禁用状态，未加载）{zombie_note}",
             version.version
         )));
     }
@@ -144,12 +155,15 @@ pub(crate) async fn update_installed_plugin(
     let text = match lifecycle.enable(name, &target, &config_entries).await {
         Ok(message) => {
             info!("插件 {name} 已重新加载: {message}");
-            format!("插件 {name} v{} 更新成功并已加载", version.version)
+            format!(
+                "插件 {name} v{} 更新成功并已加载{zombie_note}",
+                version.version
+            )
         }
         Err(error) => {
             warn!("插件 {name} 更新成功但重新加载失败: {error}");
             format!(
-                "插件 {name} v{} 更新成功，但重新加载失败: {error}",
+                "插件 {name} v{} 更新成功，但重新加载失败: {error}{zombie_note}",
                 version.version
             )
         }

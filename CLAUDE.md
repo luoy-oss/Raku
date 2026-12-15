@@ -129,7 +129,7 @@ Napcat ──WebSocket──> Receiver（监听 ws_client_port，示例 :7000）
 4. **热重载**：`PluginLifecycle::reload()` 在锁内解析路径并摘出句柄，锁外等待退出（超时则取消并保留旧文件），再重新加载 .dll/.so，创建新 subscriber，spawn 新线程
 5. **存活巡检**：`PluginManager::reap_dead_plugins()` 每 5 秒被 watchdog 驱动一次，线程已结束的插件标记 inactive 并重建分发列表；句柄保留，所以「重载」仍能按原路径拉起新实例，WebUI 对该状态显示「⚠ 未运行」
 6. **加载失败是一等状态**：`PluginLoader::load_all()` 返回 `LoadReport`（成功项 + `LoadFailure`），失败原因按类型记录（缺 `plugin_main`、feature 未启用、白名单未列、运行时初始化失败）；`PluginManager` 按插件名保存，重载成功后清除，WebUI 显示「ⓘ 加载失败」并就地写明原因
-7. **换版不阻塞列表**：等待线程退出期间不持有 `GLOBAL_PLUGIN_MANAGER`，WebUI 的 `/api/plugins` 与 `/api/plugins/stats` 仍可正常返回；更新、安装、删除、重载共用独立生命周期事务锁串行，强制停止超时会中止文件替换/删除，旧文件与 `.versions.json` 保持不变
+7. **换版不阻塞列表**：等待线程退出期间不持有 `GLOBAL_PLUGIN_MANAGER`，WebUI 的 `/api/plugins` 与 `/api/plugins/stats` 仍可正常返回；更新、安装、删除、重载共用独立生命周期事务锁串行。强制停止超时后，更新/安装仍会重命名旧文件并加载新实例（旧线程后台收尾，建议重启清理），删除/重载则中止并保留旧文件。
 
 配置通过主配置文件 `[[plugins.plugins]]` 持久化，包含 `name`、`priority`、`block_enabled` 字段。
 

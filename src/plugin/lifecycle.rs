@@ -15,7 +15,9 @@ use super::manager::{GLOBAL_PLUGIN_MANAGER, PluginManager, StopStart};
 
 /// 普通禁用的最长等待时间；超时后线程留在后台收尾。
 const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_millis(500);
-/// 替换/删除/重载插件文件前的强制停止上限；超时必须中止文件改动。
+/// 替换/删除/重载插件文件前的强制停止上限。
+///
+/// 更新/安装超时后仍可重命名旧文件并加载新实例；删除/重载必须以返回值判断是否继续。
 const REPLACE_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 生命周期事务串行锁：只包住启停与换版，不包住 WebUI 的只读查询。
@@ -40,16 +42,12 @@ impl PluginLifecycle {
         Ok(outcome.message)
     }
 
-    /// 替换或删除文件前强制停止：最多等 5s；超时返回错误，调用方不得继续改动文件。
-    pub async fn stop_for_replace(&self, name: &str) -> Result<String, String> {
-        let outcome = stop_in_manager(&GLOBAL_PLUGIN_MANAGER, name, REPLACE_STOP_TIMEOUT).await?;
-        if !outcome.exited {
-            return Err(format!(
-                "{}；已取消对插件 {name} 的本次操作，旧文件保持不变",
-                outcome.message
-            ));
-        }
-        Ok(outcome.message)
+    /// 替换文件前强制停止：最多等 5s，返回线程是否已退出。
+    ///
+    /// 更新/安装即使旧线程未退出，也可以继续把旧文件重命名为隐藏备份后写入新文件、
+    /// 加载新实例；删除与重载则必须检查 `exited`，超时后不得继续改文件。
+    pub async fn stop_for_replace(&self, name: &str) -> Result<StopReport, String> {
+        stop_in_manager(&GLOBAL_PLUGIN_MANAGER, name, REPLACE_STOP_TIMEOUT).await
     }
 
     /// 启用或重新加载一个已经落盘的插件。
@@ -96,9 +94,9 @@ impl PluginLifecycle {
 }
 
 /// 一次停止流程的结果。
-struct StopOutcome {
-    message: String,
-    exited: bool,
+pub struct StopReport {
+    pub message: String,
+    pub exited: bool,
 }
 
 /// 管理器内只做阶段一，等待线程退出在锁外、阻塞线程池里完成。
@@ -106,14 +104,14 @@ async fn stop_in_manager(
     manager: &Mutex<PluginManager>,
     name: &str,
     timeout: Duration,
-) -> Result<StopOutcome, String> {
+) -> Result<StopReport, String> {
     let start = {
         let mut guard = manager.lock().await;
         guard.begin_stop(name)?
     };
 
     match start {
-        StopStart::Idle(message) => Ok(StopOutcome {
+        StopStart::Idle(message) => Ok(StopReport {
             message,
             exited: true,
         }),
@@ -121,7 +119,7 @@ async fn stop_in_manager(
             let exited = wait_exit(name, handle, timeout).await?;
             if exited {
                 info!("插件 {} 已禁用，线程已退出", name);
-                Ok(StopOutcome {
+                Ok(StopReport {
                     message: format!("插件 {name} 已禁用"),
                     exited: true,
                 })
@@ -131,7 +129,7 @@ async fn stop_in_manager(
                     name,
                     timeout.as_millis()
                 );
-                Ok(StopOutcome {
+                Ok(StopReport {
                     message: format!(
                         "插件 {name} 线程未在 {}ms 内退出，已标记为 inactive，线程将在后台收尾",
                         timeout.as_millis()

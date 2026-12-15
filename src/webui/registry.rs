@@ -297,15 +297,26 @@ pub(crate) async fn api_plugin_install(
     // 从停止等待到重新加载之间持有生命周期事务锁，避免与更新/删除交叉
     let lifecycle = crate::plugin::PluginLifecycle::lock().await;
 
-    // 替换任何旧文件前先强制停止运行实例；等待在管理器锁之外，超时则中止安装
-    match lifecycle.stop_for_replace(&name).await {
-        Ok(message) => info!("{message}"),
+    // 替换任何旧文件前先强制停止运行实例；等待在管理器锁之外，旧线程不退出也继续安装
+    let stop_report = match lifecycle.stop_for_replace(&name).await {
+        Ok(report) => report,
         Err(error) => {
             let message = format!("卸载旧插件失败: {error}");
             super::update::announce_progress(&state, &name, "error", &message);
             return json_err(StatusCode::INTERNAL_SERVER_ERROR, &message);
         }
+    };
+    let old_thread_running = !stop_report.exited;
+    if old_thread_running {
+        warn!("{}；继续替换插件文件并加载新实例", stop_report.message);
+    } else {
+        info!("{}", stop_report.message);
     }
+    let zombie_note = if old_thread_running {
+        "（旧实例线程未在 5 秒内退出，已在后台收尾；建议重启宿主清理）"
+    } else {
+        ""
+    };
 
     let enabled = find_enabled_file(&dir, &name);
     let disabled = find_disabled_file(&dir, &name);
@@ -326,7 +337,10 @@ pub(crate) async fn api_plugin_install(
     match lifecycle.enable(&name, &target, &config_entries).await {
         Ok(message) => {
             info!("插件 {name} 已自动加载: {message}");
-            let text = format!("插件 {name} v{} 安装成功并已加载", version.version);
+            let text = format!(
+                "插件 {name} v{} 安装成功并已加载{zombie_note}",
+                version.version
+            );
             let _ = state.progress_tx.send(DownloadProgress {
                 plugin_name: name.clone(),
                 status: "success".to_string(),
@@ -338,7 +352,7 @@ pub(crate) async fn api_plugin_install(
         Err(error) => {
             warn!("插件 {name} 安装成功但自动加载失败: {error}");
             let text = format!(
-                "插件 {name} v{} 安装成功，但自动加载失败: {error}",
+                "插件 {name} v{} 安装成功，但自动加载失败: {error}{zombie_note}",
                 version.version
             );
             let _ = state.progress_tx.send(DownloadProgress {
