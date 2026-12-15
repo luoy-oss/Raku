@@ -1386,6 +1386,38 @@ body {
   color: var(--mint-dark);
 }
 
+.download-progress-close {
+  margin-left: auto;
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 1.2em;
+  line-height: 1;
+  padding: 0 2px;
+}
+
+.download-progress-close:hover {
+  color: var(--text);
+}
+
+.download-progress-errors {
+  margin-top: var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.download-progress-error {
+  color: var(--danger);
+  font-size: 0.75em;
+  text-align: left;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
 /* ── Mirror Management ─────────────────── */
 .mirror-desc {
   font-size: 0.82em;

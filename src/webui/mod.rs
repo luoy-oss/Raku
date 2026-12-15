@@ -339,7 +339,13 @@ pub async fn start(host: &str, port: u16, plugin_dir: String, config_token: Stri
                         break;
                     }
 
-                    match fetch_beta_releases(&beta_cache_for_preload, &plugin.repo).await {
+                    match fetch_beta_releases(
+                        &beta_cache_for_preload,
+                        &available_mirrors,
+                        &plugin.repo,
+                    )
+                    .await
+                    {
                         Ok(releases) => {
                             if !releases.is_empty() {
                                 info!("预加载测试版: {} ({}个)", name, releases.len());

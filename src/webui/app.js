@@ -699,12 +699,18 @@
       showToast(data.message || '一键更新完成', data.ok);
       (data.results || []).filter(r => !r.ok).forEach(r => {
         console.warn('插件更新失败:', r.name, r.message);
+        updateDownloadProgress({
+          status: 'error',
+          message: `插件 ${r.name} 更新失败: ${r.message}`,
+          progress: null,
+        });
       });
       refreshInstalled();
       refreshStore();
       refreshStatus();
     } catch (e) {
       showToast('一键更新失败: ' + e.message, false);
+      updateDownloadProgress({ status: 'error', message: '一键更新失败: ' + e.message, progress: null });
       refreshUpdateAllButton();
     }
   };
@@ -829,11 +835,13 @@
         refreshStore();
         refreshStatus();
       } else {
+        updateDownloadProgress({ status: 'error', message: data.message || '安装失败', progress: null });
         btn.disabled = false;
         btn.textContent = '安装';
       }
     } catch (e) {
       showToast('请求失败: ' + e.message, false);
+      updateDownloadProgress({ status: 'error', message: '请求失败: ' + e.message, progress: null });
     }
   };
 
@@ -865,16 +873,20 @@
         refreshStore();
         refreshStatus();
       } else {
+        updateDownloadProgress({ status: 'error', message: data.message || '更新失败', progress: null });
         btn.disabled = false;
         btn.textContent = '更新';
       }
     } catch (e) {
       showToast('请求失败: ' + e.message, false);
+      updateDownloadProgress({ status: 'error', message: '请求失败: ' + e.message, progress: null });
     }
   };
 
   // ── 下载进度 ───────────────────────────
   let downloadEventSource = null;
+  let downloadErrors = [];
+  let progressHideTimer = null;
 
   function initDownloadProgress() {
     // 建立 SSE 连接接收下载进度
@@ -890,9 +902,9 @@
           const progress = JSON.parse(event.data);
           updateDownloadProgress(progress);
 
-          // 下载完成或失败时，延迟隐藏进度面板
-          if (progress.status === 'success' || progress.status === 'error') {
-            setTimeout(() => hideDownloadProgress(), 3000);
+          // 只有明确成功才自动收起；错误保留在面板里，避免被后续进度覆盖或几秒后消失
+          if (progress.status === 'success') {
+            scheduleHideDownloadProgress(3000);
           }
         } catch (e) {
           console.error('解析下载进度失败:', e);
@@ -909,6 +921,11 @@
   }
 
   function showDownloadProgress(pluginName) {
+    if (progressHideTimer) {
+      clearTimeout(progressHideTimer);
+      progressHideTimer = null;
+    }
+    downloadErrors = [];
     let panel = document.getElementById('download-progress');
     if (!panel) {
       panel = document.createElement('div');
@@ -920,24 +937,30 @@
     panel.innerHTML = `
       <div class="download-progress-header">
         <span class="download-progress-icon">📦</span>
-        <span class="download-progress-title">正在安装 ${esc(pluginName)}</span>
+        <span class="download-progress-title">正在处理 ${esc(pluginName)}</span>
+        <button class="download-progress-close" title="关闭" onclick="closeDownloadProgress()">×</button>
       </div>
       <div class="download-progress-bar-container">
         <div class="download-progress-bar" id="download-progress-bar"></div>
       </div>
       <div class="download-progress-message" id="download-progress-message">准备中...</div>
+      <div class="download-progress-errors" id="download-progress-errors"></div>
     `;
 
     panel.classList.add('show');
   }
 
   function updateDownloadProgress(progress) {
+    const panel = document.getElementById('download-progress');
+    if (!panel) return;
     const bar = document.getElementById('download-progress-bar');
     const message = document.getElementById('download-progress-message');
 
-    if (bar && progress.progress !== null && progress.progress !== undefined) {
-      bar.style.width = `${Math.round(progress.progress * 100)}%`;
-
+    if (bar) {
+      bar.classList.remove('error', 'success');
+      if (progress.progress !== null && progress.progress !== undefined) {
+        bar.style.width = `${Math.round(progress.progress * 100)}%`;
+      }
       // 根据状态改变颜色
       if (progress.status === 'error') {
         bar.classList.add('error');
@@ -946,7 +969,16 @@
       }
     }
 
+    if (progress.status === 'error') {
+      const text = progress.message || '操作失败';
+      if (!downloadErrors.includes(text)) {
+        downloadErrors.push(text);
+        renderDownloadErrors();
+      }
+    }
+
     if (message) {
+      message.classList.remove('error', 'success');
       message.textContent = progress.message;
 
       // 根据状态改变样式
@@ -958,13 +990,36 @@
     }
   }
 
+  function renderDownloadErrors() {
+    const container = document.getElementById('download-progress-errors');
+    if (!container) return;
+    container.innerHTML = downloadErrors
+      .map(text => `<div class="download-progress-error">${esc(text)}</div>`)
+      .join('');
+  }
+
+  function scheduleHideDownloadProgress(delay) {
+    if (progressHideTimer) clearTimeout(progressHideTimer);
+    progressHideTimer = setTimeout(() => {
+      progressHideTimer = null;
+      hideDownloadProgress();
+    }, delay);
+  }
+
   function hideDownloadProgress() {
+    if (progressHideTimer) {
+      clearTimeout(progressHideTimer);
+      progressHideTimer = null;
+    }
     const panel = document.getElementById('download-progress');
     if (panel) {
       panel.classList.remove('show');
-      setTimeout(() => panel.remove(), 300);
     }
   }
+
+  window.closeDownloadProgress = function () {
+    hideDownloadProgress();
+  };
 
   // ── 上传 ───────────────────────────────
   function initUpload() {
@@ -1199,6 +1254,7 @@
   }, 3000);
 
   // ── Toast ──────────────────────────────
+  let toastTimer = null;
   function showToast(message, ok) {
     const toast = document.getElementById('toast');
     toast.textContent = message;
@@ -1206,7 +1262,11 @@
     // 触发 reflow 以重新播放动画
     void toast.offsetWidth;
     toast.classList.add('show');
-    setTimeout(() => toast.classList.remove('show'), 3000);
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toastTimer = null;
+      toast.classList.remove('show');
+    }, ok ? 3000 : 6000);
   }
   window.showToast = showToast;
 

@@ -145,7 +145,12 @@ pub(crate) async fn update_installed_plugin(
 }
 
 /// 把换版结果推给前端下载进度面板。
-fn announce_progress(state: &WebuiState, plugin_name: &str, status: &str, message: &str) {
+pub(crate) fn announce_progress(
+    state: &WebuiState,
+    plugin_name: &str,
+    status: &str,
+    message: &str,
+) {
     let _ = state.progress_tx.send(DownloadProgress {
         plugin_name: plugin_name.to_string(),
         status: status.to_string(),
@@ -173,9 +178,19 @@ pub(crate) async fn api_plugin_update(
         return json_err(StatusCode::NOT_FOUND, &format!("插件 {name} 不在注册表中"))
             .into_response();
     };
-    let version = match resolve_plugin_version(&state, plugin, q.version.as_deref()).await {
+    let version = match resolve_plugin_version(
+        &state,
+        plugin,
+        &available_mirrors,
+        q.version.as_deref(),
+    )
+    .await
+    {
         Ok(version) => version,
-        Err(error) => return json_err(StatusCode::NOT_FOUND, &error).into_response(),
+        Err(error) => {
+            announce_progress(&state, &name, "error", &error);
+            return json_err(StatusCode::NOT_FOUND, &error).into_response();
+        }
     };
 
     match update_installed_plugin(&state, &name, &plugin.repo, &version).await {
@@ -185,9 +200,12 @@ pub(crate) async fn api_plugin_update(
         }
         Ok(UpdateOutcome::Unchanged(message)) => json_ok(&message).into_response(),
         Err(UpdateError::NotInstalled) => {
-            json_err(StatusCode::NOT_FOUND, &format!("插件 {name} 未安装")).into_response()
+            let message = format!("插件 {name} 未安装");
+            announce_progress(&state, &name, "error", &message);
+            json_err(StatusCode::NOT_FOUND, &message).into_response()
         }
         Err(UpdateError::Failed(error)) => {
+            announce_progress(&state, &name, "error", &error);
             json_err(StatusCode::INTERNAL_SERVER_ERROR, &error).into_response()
         }
     }
@@ -284,6 +302,12 @@ pub(crate) async fn api_plugins_update_all(
         };
         if !ok {
             warn!("一键更新：{} 失败: {}", name, message);
+            announce_progress(
+                &state,
+                name,
+                "error",
+                &format!("插件 {name} 更新失败: {message}"),
+            );
         }
         results.push(BatchUpdateItem {
             name: name.clone(),

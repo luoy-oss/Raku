@@ -58,11 +58,12 @@ let future = message.raw_event.get("future_napcat_field");
 - [ ] 真实 NapCat WebSocket 样本联调：图片、语音、视频、文件、合并转发、JSON/XML 卡片、扩展通知。
 - [ ] SDK 侧跟进：`MessagePayload` 暴露 `raw_event`，并为强类型段补文档。
 
-## CI 基线
+## 本地质量基线
 
-`.github/workflows/ci.yml` 已启用：`cargo fmt --check` + `cargo clippy --all-targets -- -D warnings`
-+ `cargo test`，只跑默认 feature（嵌入式运行时依赖按需在本地开）。
+仓库已移除自动 CI 工作流（`.github/workflows/ci.yml`）；提交前在本地执行
+`cargo fmt --check` + `cargo clippy --all-targets -- -D warnings` + `cargo test`，
+只跑默认 feature（嵌入式运行时依赖按需在本地开）。
 
-启用前先清理了基线：`cargo fmt` 统一了 13 处既有格式差异，`cargo clippy` 当时已无报错。
+基线清理记录：`cargo fmt` 统一了 13 处既有格式差异，`cargo clippy` 当时已无报错。
 之前这段写的是「格式检查在一个单文件的 WebUI 模块里有差异、clippy 有 10 处报错」——
 WebUI 在 2026-12-10 已拆成 `src/webui/` 多文件模块，那段结论随文件一起失效了。

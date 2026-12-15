@@ -247,6 +247,78 @@ fn test_mirror_urls_all_https() {
     }
 }
 
+// ── 并发来源选择测试 ──────────────────────────────────────────
+
+async fn spawn_http_server(
+    body: &'static str,
+    delay_ms: u64,
+) -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0u8; 2048];
+        let _ = socket.read(&mut request).await;
+        if delay_ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+        }
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = socket.write_all(response.as_bytes()).await;
+        let _ = socket.shutdown().await;
+    });
+    (format!("http://{addr}"), handle)
+}
+
+#[tokio::test]
+async fn fetch_with_fallback_returns_fastest_source() {
+    let (slow, slow_handle) = spawn_http_server("slow", 500).await;
+    let (fast, fast_handle) = spawn_http_server("fast", 0).await;
+    let result = fetch_with_fallback(&[slow, fast]).await.unwrap();
+    assert_eq!(result, "fast");
+    slow_handle.abort();
+    fast_handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn download_with_fallback_races_sources_and_uses_fastest() {
+    let (slow, slow_handle) = spawn_http_server("slow", 500).await;
+    let (fast, fast_handle) = spawn_http_server("fast", 0).await;
+    let (tx, _rx) = broadcast::channel(32);
+    let (bytes, used) = download_with_fallback(&[slow, fast.clone()], &tx, "test")
+        .await
+        .unwrap();
+    assert_eq!(bytes, b"fast");
+    assert_eq!(used, fast);
+    slow_handle.abort();
+    fast_handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn fetch_beta_releases_uses_mirrored_api_and_caches() {
+    let body = r#"[{"tag_name":"v1.2.3-beta.1","name":"beta","prerelease":true,"draft":false,"published_at":"2026-01-01T00:00:00Z","assets":[{"name":"demo.dll","browser_download_url":"https://example.invalid/demo.dll","size":1}]}]"#;
+    let (base, handle) = spawn_http_server(body, 0).await;
+    let cache = Arc::new(RwLock::new(HashMap::new()));
+    let mirrors = vec![format!("{base}/")];
+    let releases = fetch_beta_releases(&cache, &mirrors, "luo9-bot/demo")
+        .await
+        .unwrap();
+    assert_eq!(releases.len(), 1);
+    assert_eq!(releases[0].tag_name, "v1.2.3-beta.1");
+
+    // 第二次命中缓存，不再向任何来源发请求
+    let cached = fetch_beta_releases(&cache, &mirrors, "luo9-bot/demo")
+        .await
+        .unwrap();
+    assert_eq!(cached.len(), 1);
+    handle.await.unwrap();
+}
+
 // ── fetch_with_fallback 集成测试 ─────────────────────────────
 
 #[tokio::test]

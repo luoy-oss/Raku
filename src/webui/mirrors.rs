@@ -66,6 +66,9 @@ pub(crate) const MIRROR_TEST_URL: &str =
 /// 镜像健康检查间隔（秒）
 pub(crate) const MIRROR_CHECK_INTERVAL_SECS: u64 = 300; // 5 分钟
 
+/// 并行尝试下载来源的批次大小：同时向多个来源发起请求，最快完成的胜出
+pub(crate) const MIRROR_RACE_BATCH_SIZE: usize = 4;
+
 /// 并行检查所有镜像的连通性，按延迟排序
 pub(crate) async fn check_mirrors_health(cache: &Arc<RwLock<Option<MirrorCache>>>) {
     info!("开始镜像健康检查...");
