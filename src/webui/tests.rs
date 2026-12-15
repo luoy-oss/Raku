@@ -230,6 +230,66 @@ fn mirror_health_filters_and_sorts_available() {
 }
 
 #[test]
+fn mirror_probe_keeps_last_good_list_when_fresh_result_is_empty() {
+    let previous = vec![MirrorStatus {
+        url: "https://last-good/".to_string(),
+        latency_ms: 20,
+        available: true,
+    }];
+    let kept = merge_probe_results(Some(&previous), Vec::new());
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].url, "https://last-good/");
+
+    let fresh = vec![MirrorStatus {
+        url: "https://fresh/".to_string(),
+        latency_ms: 5,
+        available: true,
+    }];
+    let replaced = merge_probe_results(Some(&previous), fresh);
+    assert_eq!(replaced.len(), 1);
+    assert_eq!(replaced[0].url, "https://fresh/");
+}
+
+#[tokio::test]
+async fn available_mirrors_fall_back_when_cache_is_empty() {
+    let cache = Arc::new(RwLock::new(Some(MirrorCache {
+        raw_mirrors: Vec::new(),
+        release_mirrors: Vec::new(),
+        last_check: std::time::Instant::now(),
+    })));
+    let selected = Arc::new(RwLock::new(None));
+
+    let raw = get_available_mirrors(&cache, &selected, "raw").await;
+    let release = get_available_mirrors(&cache, &selected, "release").await;
+    assert_eq!(raw.len(), GITHUB_RAW_MIRRORS.len());
+    assert_eq!(release.len(), GITHUB_RELEASE_MIRRORS.len());
+}
+
+#[tokio::test]
+async fn available_mirrors_prefers_cached_latency_order() {
+    let cache = Arc::new(RwLock::new(Some(MirrorCache {
+        raw_mirrors: vec![
+            MirrorStatus {
+                url: "https://fast/".to_string(),
+                latency_ms: 10,
+                available: true,
+            },
+            MirrorStatus {
+                url: "https://slow/".to_string(),
+                latency_ms: 200,
+                available: true,
+            },
+        ],
+        release_mirrors: Vec::new(),
+        last_check: std::time::Instant::now(),
+    })));
+    let selected = Arc::new(RwLock::new(None));
+
+    let raw = get_available_mirrors(&cache, &selected, "raw").await;
+    assert_eq!(raw, vec!["https://fast/", "https://slow/"]);
+}
+
+#[test]
 fn test_mirror_urls_all_https() {
     for mirror in GITHUB_RAW_MIRRORS {
         assert!(

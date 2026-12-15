@@ -60,7 +60,7 @@ let future = message.raw_event.get("future_napcat_field");
 
 ## 本地质量基线
 
-仓库已移除自动 CI 工作流（`.github/workflows/ci.yml`）；提交前在本地执行
+仓库不保留 GitHub Actions 工作流；提交前在本地执行
 `cargo fmt --check` + `cargo clippy --all-targets -- -D warnings` + `cargo test`，
 只跑默认 feature（嵌入式运行时依赖按需在本地开）。
 

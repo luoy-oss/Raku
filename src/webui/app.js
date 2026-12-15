@@ -902,8 +902,8 @@
           const progress = JSON.parse(event.data);
           updateDownloadProgress(progress);
 
-          // 只有明确成功才自动收起；错误保留在面板里，避免被后续进度覆盖或几秒后消失
-          if (progress.status === 'success') {
+          // 只有成功且面板里没有错误才自动收起；错误保留到用户手动关闭
+          if (progress.status === 'success' && downloadErrors.length === 0) {
             scheduleHideDownloadProgress(3000);
           }
         } catch (e) {
@@ -925,7 +925,6 @@
       clearTimeout(progressHideTimer);
       progressHideTimer = null;
     }
-    downloadErrors = [];
     let panel = document.getElementById('download-progress');
     if (!panel) {
       panel = document.createElement('div');
@@ -946,6 +945,8 @@
       <div class="download-progress-message" id="download-progress-message">准备中...</div>
       <div class="download-progress-errors" id="download-progress-errors"></div>
     `;
+    // 重新渲染面板时把之前累积的错误带回来，避免被新一轮更新进度清掉
+    renderDownloadErrors();
 
     panel.classList.add('show');
   }
@@ -970,6 +971,11 @@
     }
 
     if (progress.status === 'error') {
+      if (progressHideTimer) {
+        clearTimeout(progressHideTimer);
+        progressHideTimer = null;
+      }
+      panel.classList.add('show');
       const text = progress.message || '操作失败';
       if (!downloadErrors.includes(text)) {
         downloadErrors.push(text);
@@ -999,6 +1005,7 @@
   }
 
   function scheduleHideDownloadProgress(delay) {
+    if (downloadErrors.length > 0) return;
     if (progressHideTimer) clearTimeout(progressHideTimer);
     progressHideTimer = setTimeout(() => {
       progressHideTimer = null;
@@ -1018,6 +1025,7 @@
   }
 
   window.closeDownloadProgress = function () {
+    downloadErrors = [];
     hideDownloadProgress();
   };
 
