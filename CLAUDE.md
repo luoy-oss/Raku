@@ -286,7 +286,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 1. **测试覆盖不均**：宿主侧 80 个单元测试，集中在 webui（35 个）、message/history（4 个，摘要与增量游标）、message/napcat（5 个）、connection/sender（4 个）、plugin/loader（6 个，命名、失败原因与文件定位）、plugin/task（7 个，同名覆盖、按名取消、到期匹配、下次触发时间与日期修饰符）、plugin/manager（5 个，存活巡检、加载失败记录、未加载插件禁用与重载路径）、plugin/lifecycle（2 个，等待退出不持有管理器锁、超时结果明确）、plugin/sender（2 个）等；handler 仍无测试
 2. **错误处理不统一**：三种模式并存——`LNErr`/`Box<dyn Error>`/`String`，应统一为 `LNErr`
-3. **无 rustfmt/clippy 配置文件**：仓库不保留 GitHub Actions 工作流，发布与质量检查均在本地执行；质量检查需本地手动执行 `cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings`，也还没有 `rustfmt.toml` / `clippy.toml` 去固定细粒度规则
+3. **无 rustfmt/clippy 配置文件**：仓库已移除自动 CI 检查工作流（`.github/workflows/ci.yml`），保留 `.github/workflows/build.yml` 与 `.github/workflows/publish.yml` 用于 tag 构建与注册表发布；质量检查需本地手动执行 `cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings`，也还没有 `rustfmt.toml` / `clippy.toml` 去固定细粒度规则
 
 ## FFI 接口约定
 
