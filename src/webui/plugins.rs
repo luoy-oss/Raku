@@ -5,7 +5,6 @@ use super::*;
 pub(crate) async fn api_status(State(state): State<Arc<WebuiState>>) -> impl IntoResponse {
     let plugins = scan_plugins(&state.plugin_dir);
     let ws_connected = crate::plugin::sender::is_connected().await;
-    *state.ws_connected.write().await = ws_connected;
     let resp = StatusResponse {
         start_timestamp: state.start_timestamp,
         plugin_count: plugins.len(),
@@ -133,14 +132,18 @@ pub(crate) async fn api_plugin_disable(
 }
 
 /// 热重载插件
-pub(crate) async fn api_plugin_reload(Path(name): Path<String>) -> impl IntoResponse {
+pub(crate) async fn api_plugin_reload(
+    State(state): State<Arc<WebuiState>>,
+    Path(name): Path<String>,
+) -> impl IntoResponse {
     let config = crate::config::LNConfig::load();
     let config_entries = config
         .as_ref()
         .map(|c| c.plugins.plugins.clone())
         .unwrap_or_default();
+    let plugin_dir = PathBuf::from(&state.plugin_dir);
 
-    match crate::plugin::reload_plugin(&name, &config_entries).await {
+    match crate::plugin::reload_plugin(&name, &plugin_dir, &config_entries).await {
         Ok(msg) => {
             info!("{}", msg);
             json_ok(&msg)
@@ -261,15 +264,10 @@ pub(crate) async fn api_plugin_upload(
 
     let mut saved_count = 0;
     while let Some(field) = multipart.next_field().await.unwrap_or(None) {
-        let file_name = match field.file_name() {
-            Some(name) => name.to_string(),
-            None => continue,
-        };
-
-        // 扩展名与加载器共用同一份口径：.dll / .so / .py / .jar / .js
-        if crate::plugin::loader::plugin_name_from_file_name(&file_name).is_none() {
+        // 只接受纯插件文件名：禁止路径分隔符与 ..，并复用加载器的扩展名口径
+        let Some(file_name) = field.file_name().and_then(sanitize_upload_name) else {
             continue;
-        }
+        };
 
         let data = match field.bytes().await {
             Ok(d) => d,
@@ -373,40 +371,12 @@ pub(crate) async fn api_plugin_delete(
     json_ok(&format!("插件 {name} 已卸载并删除 {deleted} 个文件"))
 }
 
-pub(crate) fn find_enabled_file(dir: &PathBuf, name: &str) -> Option<PathBuf> {
-    if !dir.exists() {
-        return None;
-    }
-
-    fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path())
-        .find(|path| {
-            path.file_name().is_some_and(|file_name| {
-                let file_name = file_name.to_string_lossy();
-                !file_name.ends_with(".disabled")
-                    && extract_plugin_name(&file_name).as_deref() == Some(name)
-            })
-        })
+pub(crate) fn find_enabled_file(dir: &std::path::Path, name: &str) -> Option<PathBuf> {
+    crate::plugin::loader::find_plugin_file(dir, name, false)
 }
 
-pub(crate) fn find_disabled_file(dir: &PathBuf, name: &str) -> Option<PathBuf> {
-    if !dir.exists() {
-        return None;
-    }
-
-    fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path())
-        .find(|path| {
-            path.file_name().is_some_and(|file_name| {
-                let file_name = file_name.to_string_lossy();
-                file_name.ends_with(".disabled")
-                    && extract_plugin_name(&file_name).as_deref() == Some(name)
-            })
-        })
+pub(crate) fn find_disabled_file(dir: &std::path::Path, name: &str) -> Option<PathBuf> {
+    crate::plugin::loader::find_plugin_file(dir, name, true)
 }
 
 pub(crate) fn scan_plugins(plugin_dir: &str) -> Vec<PluginInfo> {
@@ -421,6 +391,9 @@ pub(crate) fn scan_plugins(plugin_dir: &str) -> Vec<PluginInfo> {
                 .flatten()
                 .filter_map(|entry| {
                     let path = entry.path();
+                    if !path.is_file() {
+                        return None;
+                    }
                     let file_name = path.file_name()?.to_string_lossy();
                     let name = extract_plugin_name(&file_name)?;
 
@@ -472,6 +445,107 @@ pub(crate) fn remove_installed_version(plugin_dir: &str, name: &str) {
     let path = versions_file_path(plugin_dir);
     if let Ok(content) = serde_json::to_string_pretty(&versions) {
         let _ = fs::write(&path, content);
+    }
+}
+
+/// 校验上传/下载得到的插件文件名：只接受纯文件名，拒绝目录分隔符与 `.`/`..`。
+pub(crate) fn sanitize_upload_name(raw: &str) -> Option<String> {
+    if raw.is_empty() || raw.contains('/') || raw.contains('\\') || raw.contains('\0') {
+        return None;
+    }
+    if raw == "." || raw == ".." {
+        return None;
+    }
+    crate::plugin::loader::plugin_name_from_file_name(raw)?;
+    Some(raw.to_string())
+}
+
+/// 把新插件内容原子替换到插件目录。
+///
+/// 先写同目录临时文件，再把旧文件改名为备份，最后用临时文件替换目标；任何一步失败
+/// 都会还原旧文件。成功后才清掉备份，避免下载失败或落盘失败把已安装插件弄丢。
+pub(crate) fn replace_plugin_file(
+    dir: &std::path::Path,
+    asset_name: &str,
+    bytes: &[u8],
+    old_paths: &[PathBuf],
+) -> Result<PathBuf, String> {
+    let Some(file_name) = sanitize_upload_name(asset_name) else {
+        return Err(format!("插件文件名不合法: {asset_name}"));
+    };
+    if let Err(error) = fs::create_dir_all(dir) {
+        return Err(format!("创建插件目录失败: {error}"));
+    }
+
+    let stamp = format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    );
+    let temp = dir.join(format!(".{file_name}.{stamp}.tmp"));
+    if let Err(error) = fs::write(&temp, bytes) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("保存插件文件失败: {error}"));
+    }
+
+    let target = dir.join(&file_name);
+    if target.is_dir() {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("插件目标路径是目录: {}", target.display()));
+    }
+    let mut all_old: Vec<PathBuf> = Vec::new();
+    for path in old_paths {
+        if !all_old.contains(path) {
+            all_old.push(path.clone());
+        }
+    }
+    if target.exists() && !all_old.contains(&target) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!(
+            "目标插件文件已存在但未纳入替换列表: {}",
+            target.display()
+        ));
+    }
+
+    let mut backups: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for (index, old_path) in all_old.iter().enumerate() {
+        if !old_path.exists() {
+            continue;
+        }
+        let old_name = old_path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| format!("old-{index}"));
+        let backup = dir.join(format!(".{old_name}.{stamp}.bak.{index}"));
+        if let Err(error) = fs::rename(old_path, &backup) {
+            restore_backups(&backups);
+            let _ = fs::remove_file(&temp);
+            return Err(format!("备份旧插件文件失败: {error}"));
+        }
+        backups.push((old_path.clone(), backup));
+    }
+
+    match fs::rename(&temp, &target) {
+        Ok(()) => {
+            for (_, backup) in backups {
+                let _ = fs::remove_file(backup);
+            }
+            Ok(target)
+        }
+        Err(error) => {
+            let _ = fs::remove_file(&temp);
+            restore_backups(&backups);
+            Err(format!("替换插件文件失败: {error}"))
+        }
+    }
+}
+
+fn restore_backups(backups: &[(PathBuf, PathBuf)]) {
+    for (original, backup) in backups.iter().rev() {
+        let _ = fs::rename(backup, original);
     }
 }
 

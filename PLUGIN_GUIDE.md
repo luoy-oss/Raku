@@ -11,7 +11,7 @@ luo9_bot 的插件是放在 `plugin_dir` 里的文件。宿主启动时扫描目
 | `.jar` | `JvmRuntime`，jni 嵌入 JVM | `java-plugin` | `com.luo9.plugin.PluginMain` 的静态 `plugin_main()` |
 | `.js` | `QuickjsRuntime`，rquickjs 嵌入 QuickJS | `quickjs-plugin` | 全局函数 `plugin_main()` |
 
-扩展名和 feature 同时匹配才会被扫描：没开 `python-plugin` 时，`.py` 文件不会被当成插件，也不会出现在 WebUI 的插件列表里。原生插件不受 feature 控制，始终可用。
+扩展名决定宿主是否认识这个文件；对应 feature 未启用时，文件仍会出现在 WebUI 插件列表里，但条目会显示「ⓘ 加载失败」和「当前构建未启用 xxx feature」。原生插件不受 feature 控制，始终可用。
 
 ```bash
 # 按需启用，未启用的语言不增加依赖

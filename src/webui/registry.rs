@@ -185,16 +185,16 @@ pub(crate) async fn resolve_plugin_version(
     Err(format!("插件 {} 没有版本 {wanted}", plugin.repo))
 }
 
-/// 下载指定版本并落盘，返回落盘路径。
+/// 下载指定版本的插件字节，返回落盘文件名与完整内容。
 ///
-/// 只负责"文件到磁盘"这一段：禁用正在运行的实例、加载新文件仍由调用方决定
-/// （安装是加载，更新是"先禁用再加载"）。
-pub(crate) async fn download_plugin_version(
+/// 只负责网络下载与进度推送，不触碰磁盘上的旧插件文件；调用方在拿到完整字节后
+/// 再决定何时替换旧文件，确保下载失败不会破坏已安装版本。
+pub(crate) async fn fetch_plugin_artifact(
     state: &WebuiState,
     name: &str,
     repo: &str,
     version: &RegistryVersion,
-) -> Result<PathBuf, String> {
+) -> Result<(String, Vec<u8>), String> {
     let platform_key = detect_platform();
     let Some(asset_name) = version.assets.get(&platform_key) else {
         return Err(format!(
@@ -202,11 +202,6 @@ pub(crate) async fn download_plugin_version(
             version.version
         ));
     };
-
-    let dir = PathBuf::from(&state.plugin_dir);
-    if let Err(error) = fs::create_dir_all(&dir) {
-        return Err(format!("创建目录失败: {error}"));
-    }
 
     let primary_url = format!(
         "https://github.com/{repo}/releases/download/{}/{}",
@@ -243,12 +238,7 @@ pub(crate) async fn download_plugin_version(
             }
         };
 
-    let target = dir.join(asset_name);
-    if let Err(error) = fs::write(&target, &bytes) {
-        return Err(format!("保存文件失败: {error}"));
-    }
-    save_installed_version(&state.plugin_dir, name, &version.version);
-    Ok(target)
+    Ok((asset_name.clone(), bytes))
 }
 
 /// 从注册表安装指定版本（`?version=` 留空 = 最新稳定版）
@@ -273,10 +263,36 @@ pub(crate) async fn api_plugin_install(
         Ok(version) => version,
         Err(error) => return json_err(StatusCode::NOT_FOUND, &error),
     };
-    let target = match download_plugin_version(&state, &name, &plugin.repo, &version).await {
+    let (asset_name, bytes) =
+        match fetch_plugin_artifact(&state, &name, &plugin.repo, &version).await {
+            Ok(artifact) => artifact,
+            Err(error) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &error),
+        };
+
+    let dir = PathBuf::from(&state.plugin_dir);
+    let enabled = find_enabled_file(&dir, &name);
+    let disabled = find_disabled_file(&dir, &name);
+    if enabled.is_some() {
+        let mut manager = crate::plugin::GLOBAL_PLUGIN_MANAGER.lock().await;
+        match manager.disable_plugin(&name, true).await {
+            Ok(message) => info!("{message}"),
+            Err(error) if !error.contains("已经是禁用状态") && !error.contains("未在运行") =>
+            {
+                return json_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("卸载旧插件失败: {error}"),
+                );
+            }
+            Err(error) => warn!("插件 {name} 运行时状态: {error}"),
+        }
+    }
+
+    let old_paths: Vec<PathBuf> = enabled.into_iter().chain(disabled).collect();
+    let target = match replace_plugin_file(&dir, &asset_name, &bytes, &old_paths) {
         Ok(target) => target,
         Err(error) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &error),
     };
+    save_installed_version(&state.plugin_dir, &name, &version.version);
 
     // 自动加载插件（无需重启）
     let config_entries = crate::config::LNConfig::load()
@@ -364,18 +380,11 @@ pub(crate) async fn download_with_fallback(
     let mut last_err = String::new();
 
     for (i, url) in urls.iter().enumerate() {
-        // 发送尝试进度
+        // 发送尝试进度：build_mirrored_urls 把原始直连地址放在最后一项
         let progress = (i as f32) / (total_urls as f32) * 0.8;
-        let is_mirror = url.contains("ghfast.top")
-            || url.contains("ghproxy.cn")
-            || url.contains("gitmirror.com")
-            || url.contains("mirror.ghproxy.com");
+        let is_mirror = i + 1 < total_urls;
         let source = if is_mirror { "镜像" } else { "直连" };
-        let host = if is_mirror {
-            url.split('/').nth(2).unwrap_or("...")
-        } else {
-            "github.com"
-        };
+        let host = url.split('/').nth(2).unwrap_or("...");
         let _ = progress_tx.send(DownloadProgress {
             plugin_name: plugin_name.to_string(),
             status: "downloading".to_string(),
@@ -394,6 +403,7 @@ pub(crate) async fn download_with_fallback(
                 let mut bytes = Vec::new();
                 let mut downloaded: u64 = 0;
                 let mut last_report = std::time::Instant::now();
+                let mut stream_interrupted = false;
 
                 // 流式读取
                 use futures_util::StreamExt;
@@ -427,12 +437,18 @@ pub(crate) async fn download_with_fallback(
                         Err(e) => {
                             last_err = format!("下载中断 ({url}): {e}");
                             warn!("镜像下载失败: {}", last_err);
+                            stream_interrupted = true;
                             break;
                         }
                     }
                 }
 
-                if bytes.len() as u64 == downloaded && downloaded > 0 {
+                // 连接中途断开时流也会正常结束，必须同时看错误标记和 Content-Length；
+                // 只比较已经累积的字节数会把截断文件当成成功。
+                let complete = !stream_interrupted
+                    && downloaded > 0
+                    && (total_size == 0 || downloaded == total_size);
+                if complete {
                     // 下载成功
                     let _ = progress_tx.send(DownloadProgress {
                         plugin_name: plugin_name.to_string(),
@@ -441,6 +457,11 @@ pub(crate) async fn download_with_fallback(
                         progress: Some(0.95),
                     });
                     return Ok((bytes, url.clone()));
+                }
+                if !stream_interrupted {
+                    last_err =
+                        format!("下载不完整 ({url}): 已收到 {downloaded} / {total_size} 字节");
+                    warn!("镜像下载不完整: {}", last_err);
                 }
             }
             Ok(resp) => {

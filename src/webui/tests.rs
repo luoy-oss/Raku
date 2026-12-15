@@ -207,6 +207,29 @@ fn test_registry_url_is_valid() {
 }
 
 #[test]
+fn mirror_health_filters_and_sorts_available() {
+    let mirrors = sort_available_mirrors(vec![
+        MirrorStatus {
+            url: "slow".to_string(),
+            latency_ms: 300,
+            available: true,
+        },
+        MirrorStatus {
+            url: "dead".to_string(),
+            latency_ms: 1,
+            available: false,
+        },
+        MirrorStatus {
+            url: "fast".to_string(),
+            latency_ms: 50,
+            available: true,
+        },
+    ]);
+    let urls: Vec<&str> = mirrors.iter().map(|mirror| mirror.url.as_str()).collect();
+    assert_eq!(urls, vec!["fast", "slow"]);
+}
+
+#[test]
 fn test_mirror_urls_all_https() {
     for mirror in GITHUB_RAW_MIRRORS {
         assert!(
@@ -383,4 +406,109 @@ fn config_patch_keeps_webui_enabled_unless_the_form_sends_it() {
     let patch: toml::Value = toml::from_str("[webui]\nenabled = false\n").unwrap();
     apply_config_patch(&mut config, patch).unwrap();
     assert!(!config.webui.enabled);
+}
+
+// ── 下载完整性与插件文件原子替换 ─────────────────────────────
+
+fn unique_temp_dir(prefix: &str) -> PathBuf {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "luo9_webui_{prefix}_{}_{stamp}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn download_with_fallback_rejects_truncated_stream() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0u8; 1024];
+        let _ = socket.read(&mut request).await;
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc")
+            .await
+            .unwrap();
+        let _ = socket.shutdown().await;
+    });
+    let (tx, _rx) = broadcast::channel(16);
+    let result = download_with_fallback(&[format!("http://{addr}/plugin.dll")], &tx, "test").await;
+    server.await.unwrap();
+    assert!(result.is_err(), "截断的下载不能被当成成功文件");
+}
+
+#[test]
+fn replace_plugin_file_keeps_old_file_on_directory_target() {
+    let dir = unique_temp_dir("replace");
+    let old = dir.join("plugin.dll");
+    std::fs::write(&old, b"old-plugin").unwrap();
+    let bad_target = dir.join("bad.dll");
+    std::fs::create_dir_all(&bad_target).unwrap();
+
+    let error =
+        replace_plugin_file(&dir, "bad.dll", b"new", std::slice::from_ref(&old)).unwrap_err();
+    assert!(error.contains("目录"), "{error}");
+    assert_eq!(std::fs::read(&old).unwrap(), b"old-plugin");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn replace_plugin_file_swaps_and_removes_backups() {
+    let dir = unique_temp_dir("swap");
+    let old = dir.join("plugin.dll");
+    std::fs::write(&old, b"old").unwrap();
+    let disabled = dir.join("old_plugin.dll.disabled");
+    std::fs::write(&disabled, b"disabled-old").unwrap();
+
+    let target =
+        replace_plugin_file(&dir, "plugin.dll", b"new", &[old.clone(), disabled.clone()]).unwrap();
+    assert_eq!(target, old);
+    assert_eq!(std::fs::read(&old).unwrap(), b"new");
+    assert!(!disabled.exists());
+    let leftovers: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .filter(|name| name.ends_with(".tmp") || name.contains(".bak."))
+        .collect();
+    assert!(leftovers.is_empty(), "临时/备份文件未清理: {leftovers:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sanitize_upload_name_accepts_only_plain_plugin_names() {
+    assert_eq!(
+        sanitize_upload_name("plugin.dll").as_deref(),
+        Some("plugin.dll")
+    );
+    assert_eq!(
+        sanitize_upload_name("libplugin.so.disabled").as_deref(),
+        Some("libplugin.so.disabled")
+    );
+    assert!(sanitize_upload_name("../evil.dll").is_none());
+    assert!(sanitize_upload_name("dir/evil.dll").is_none());
+    assert!(sanitize_upload_name("dir\\evil.dll").is_none());
+    assert!(sanitize_upload_name("readme.txt").is_none());
+    assert!(sanitize_upload_name("").is_none());
+}
+
+#[test]
+fn scan_plugins_ignores_directories() {
+    let dir = unique_temp_dir("scan");
+    std::fs::write(dir.join("real.dll"), b"x").unwrap();
+    std::fs::create_dir_all(dir.join("fake.dll")).unwrap();
+    std::fs::write(dir.join("notes.txt"), b"x").unwrap();
+
+    let plugins = scan_plugins(&dir.to_string_lossy());
+    assert_eq!(plugins.len(), 1);
+    assert_eq!(plugins[0].name, "real");
+    let _ = std::fs::remove_dir_all(&dir);
 }

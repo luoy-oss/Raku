@@ -13,7 +13,7 @@
 宿主启动后：
 
 1. 读取 `[plugins]` 段，取 `plugin_dir`（默认 `plugins`）。`enabled = false` 时整个插件系统不启动。
-2. 扫描目录，按扩展名和 feature flag 决定哪些文件算插件：
+2. 扫描目录，按扩展名识别插件文件；feature flag 决定对应运行时是否可用（未启用时文件仍会被列出并标记加载失败）：
 
 | 文件 | 运行时 | Feature flag |
 |---|---|---|

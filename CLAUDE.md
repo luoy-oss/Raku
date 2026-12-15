@@ -23,7 +23,7 @@ cargo build --features quickjs-plugin     # 嵌入 QuickJS
 ## 架构概览
 
 ```
-Napcat ──WebSocket──> Receiver (server :27001)
+Napcat ──WebSocket──> Receiver（监听 ws_client_port，示例 :7000）
                           │
                      handler/core.rs  ← JSON 路由
                      ├── handler/message.rs
@@ -38,7 +38,7 @@ Napcat ──WebSocket──> Receiver (server :27001)
                      ├── topic: luo9_notice
                      ├── topic: luo9_task
                      ├── topic: luo9_task_miso
-                     └── topic: luo9_send ──> plugin/sender.rs ──> Sender (client :23001) ──> Napcat API
+                     └── topic: luo9_send ──> plugin/sender.rs ──> Sender（连接 ws_server_port，示例 :3000） ──> Napcat API
                           │
                      插件 (PluginRuntime trait)
                      ├── NativeRuntime (DLL/SO，独立线程)
@@ -51,9 +51,9 @@ Napcat ──WebSocket──> Receiver (server :27001)
 
 | 层 | 位置 | 职责 |
 |---|---|---|
-| 宿主 (Host) | `rust/` | WebSocket 连接、事件路由、插件生命周期管理 |
-| 核心库 (Core) | `sdk/core/` → `luo9_core.dll` | FFI 消息总线、命令解析，暴露 `extern "C"` 函数 |
-| SDK | `sdk/rust/`, `sdk/cpp/`, `sdk/go/`, `sdk/python/`, `sdk/java/`, `sdk/kotlin/`, `sdk/nodejs/` | 各语言对 Core FFI 的惯用封装 |
+| 宿主 (Host) | `src/` | WebSocket 连接、事件路由、插件生命周期管理 |
+| 核心库 (Core) | 独立仓库 `luo9_core` → `luo9_core.dll` | FFI 消息总线、命令解析，暴露 `extern "C"` 函数 |
+| SDK | 独立仓库（Rust/C++/Python 等，见 README 链接） | 各语言对 Core FFI 的惯用封装 |
 
 ### 关键设计决策
 
@@ -281,7 +281,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 ## 技术债务
 
-1. **测试覆盖不均**：宿主侧 59 个单元测试，集中在 webui（22 个）、message/history（4 个，摘要与增量游标）、message/napcat（5 个）、connection/sender（4 个）、plugin/loader（5 个，命名与失败原因）、plugin/task（3 个）、plugin/manager（4 个，存活巡检、加载失败记录与未加载插件禁用）、plugin/runtime 与 plugin/bus（3 个）等；handler 仍无测试
+1. **测试覆盖不均**：宿主侧 68 个单元测试，集中在 webui（29 个）、message/history（4 个，摘要与增量游标）、message/napcat（5 个）、connection/sender（4 个）、plugin/loader（6 个，命名、失败原因与文件定位）、plugin/task（3 个）、plugin/manager（5 个，存活巡检、加载失败记录、未加载插件禁用与重载路径）、plugin/sender（2 个）等；handler 仍无测试
 2. **错误处理不统一**：三种模式并存——`LNErr`/`Box<dyn Error>`/`String`，应统一为 `LNErr`
 3. **无 rustfmt/clippy 配置文件**：CI 已跑 `cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings`（`.github/workflows/ci.yml`），但还没有 `rustfmt.toml` / `clippy.toml` 去固定细粒度规则
 
@@ -310,21 +310,21 @@ extern "C" fn plugin_main()  // 在独立线程中运行；panic 跨 C ABI 边�
 
 ```
 luo9_bot (宿主)
-  └── luo9_sdk (sdk/rust/)  ← 提供 Bus, Bot, Command 等 FFI 封装
-        └── 链接 luo9_core (sdk/core/, cdylib)  ← FFI 实现层（仅依赖 libc）
+  └── luo9_sdk = "0.8.0-beta.4"（crates.io）  ← 提供 Bus、Bot、Command 与 NapCat 封装
+        └── 链接 luo9_core（cdylib，仅依赖 libc）  ← FFI 实现层
 ```
 
 Core 层极简：仅 `libc` 一个依赖。`serde`/`serde_json`/`libloading` 等业务依赖由宿主自行引入。
 
-`luo9_sdk` 通过 local path 依赖：`H:\github\luo9_bot\sdk\rust`（见 Cargo.toml）。
+`luo9_sdk` 从 crates.io 依赖 `0.8.0-beta.4`（见 `Cargo.toml`）；SDK 与示例插件的源码在独立仓库，不在本仓库内。
 
 ## 多语言 SDK
 
-| 语言 | SDK 位置 | 插件样例 | 状态 |
+| 语言 | SDK 仓库 | 插件样例 | 状态 |
 |---|---|---|---|
-| Rust | `sdk/rust/` | `plugin/example/rust/` | 完整（Bus + Command + Payload + Bot + Msg） |
-| C++ | `sdk/cpp/` | `plugin/example/cpp/` | 完整（Bus + Command + Payload + Bot + CommandMatcher） |
-| Python | `sdk/python/` | `plugin/example/python/` | 完整（Bus + Command + Payload + Bot） |
+| Rust | `luo9-bot/luo9_sdk_rust` | `luo9-bot/plugin-rust-example` | 完整（Bus + Command + Payload + Bot + Msg） |
+| C++ | `luo9-bot/luo9_sdk_cpp` | `luo9-bot/plugin-cpp-example` | 完成（Bus + Command + Payload + Bot + CommandMatcher） |
+| Python | `luo9-bot/luo9_sdk_python` | `luo9-bot/plugin-python-example` | 开发中（Bus + Command + Payload + Bot） |
 
 所有 SDK 封装同一份 `luo9_core.dll` / `libluo9_core.so` 的 FFI 接口。插件样例均实现 `/echo`、`/task start`、`/task end` 指令。
 

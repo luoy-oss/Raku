@@ -14,8 +14,19 @@
 获取运行状态。
 
 ```json
-{ "uptime": 3600, "plugin_count": 5, "plugin_dir": "plugins" }
+{
+  "start_timestamp": 1797000000,
+  "plugin_count": 5,
+  "plugins": [],
+  "plugin_dir": "plugins",
+  "bot_version": "0.1.0-beta.16",
+  "webui_version": "1.0.0",
+  "ws_connected": true
+}
 ```
+
+`start_timestamp` 是进程启动的 Unix 时间戳（秒），前端用它加本地耗时显示运行时长；
+`ws_connected` 是当前 NapCat API 连接状态；`plugins` 给出与 `/api/plugins` 同结构的扫描结果。
 
 ### GET /api/plugins
 
@@ -25,6 +36,9 @@
 [
   {
     "name": "example_plugin",
+    "file": "example_plugin.dll",
+    "enabled": true,
+    "version": "0.2.0",
     "priority": 100,
     "block_enabled": false,
     "active": true
@@ -62,15 +76,18 @@
     "meta_event_count": 2,
     "request_count": 0,
     "avg_response_time_ms": 0.35,
-    "last_response_time_ms": 0.21
+    "last_response_time_ms": 0.21,
+    "error_count": 0,
+    "last_active_secs": 12
   }
 ]
 ```
 
 ### POST /api/plugins/upload
 
-上传插件文件（`multipart/form-data`，字段名 `file`）。接受 `.dll` / `.so` / `.py` / `.jar` / `.js`，
-落盘后需重启宿主（或重新加载）才会进入运行时。
+上传插件文件（`multipart/form-data`，字段名 `file`）。接受 `.dll` / `.so` / `.py` / `.jar` / `.js`；
+文件名必须是纯插件文件名，包含 `/`、`\` 或 `..` 的路径式名称会被拒绝，文件只会写进 `plugin_dir`。
+落盘后可在插件列表点「重载」加载，或重启宿主。
 
 ### DELETE /api/plugins/{name}
 
@@ -86,7 +103,8 @@
 
 ### POST /api/plugins/{name}/reload
 
-热重载插件（禁用后重新启用）。
+热重载插件（禁用后重新启用）。加载失败、刚上传或管理器里还没有运行记录的插件也可以用这个接口
+按 `plugin_dir` 里的文件定位后加载。
 
 ### POST /api/plugins/{name}/update?version=xxx
 
@@ -246,9 +264,13 @@ data: {"plugin_name":"example","status":"success","message":"安装成功","prog
 
 ## 错误响应
 
+失败响应统一使用 `ok` 字段：
+
 ```json
-{ "success": false, "message": "错误信息" }
+{ "ok": false, "message": "错误信息" }
 ```
+
+成功响应同样带 `ok: true` 与中文 `message`；鉴权失败直接返回 `401` 与上面的错误结构。
 
 | 状态码 | 说明 |
 |---|---|

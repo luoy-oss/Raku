@@ -130,9 +130,6 @@ struct MirrorStatus {
     url: String,
     latency_ms: u64,
     available: bool,
-    /// 下载速度（KB/s），仅在测试时填充
-    #[serde(skip_serializing_if = "Option::is_none")]
-    download_speed: Option<f64>,
 }
 
 /// 镜像健康检查缓存
@@ -156,8 +153,6 @@ pub struct WebuiState {
     pub mirror_cache: Arc<RwLock<Option<MirrorCache>>>,
     /// 用户手动选择的镜像（None 表示自动选择最优）
     pub user_selected_mirror: Arc<RwLock<Option<String>>>,
-    /// WebSocket 连接状态
-    pub ws_connected: Arc<RwLock<bool>>,
     /// GitHub API 缓存：repo → BetaCacheEntry
     pub beta_cache: Arc<RwLock<HashMap<String, BetaCacheEntry>>>,
 }
@@ -262,13 +257,7 @@ fn generate_token() -> String {
     format!("{:016x}", timestamp.wrapping_mul(pid as u128))
 }
 
-pub async fn start(
-    host: &str,
-    port: u16,
-    plugin_dir: String,
-    config_token: String,
-    ws_connected: bool,
-) {
+pub async fn start(host: &str, port: u16, plugin_dir: String, config_token: String) {
     // token 生成逻辑：配置为空时随机生成
     let token = if config_token.is_empty() {
         let generated = generate_token();
@@ -300,7 +289,6 @@ pub async fn start(
         progress_tx,
         mirror_cache: mirror_cache.clone(),
         user_selected_mirror: user_selected_mirror.clone(),
-        ws_connected: Arc::new(RwLock::new(ws_connected)),
         beta_cache,
     });
 

@@ -277,27 +277,37 @@ impl PluginManager {
         Ok(format!("插件 {name} 已启用并加载"))
     }
 
+    /// 解析重载目标路径：运行句柄 → 插件信息 → 加载失败记录 → 插件目录扫描。
+    fn resolve_reload_path(&self, name: &str, plugin_dir: &Path) -> Option<PathBuf> {
+        self.handles
+            .get(name)
+            .map(|handle| handle.path.clone())
+            .or_else(|| {
+                self.plugin_infos
+                    .iter()
+                    .find(|info| info.name == name)
+                    .and_then(|info| info.path.as_ref().map(PathBuf::from))
+            })
+            .or_else(|| {
+                self.load_failure_of(name)
+                    .map(|failure| failure.path.clone())
+            })
+            .or_else(|| super::loader::find_plugin_file(plugin_dir, name, false))
+    }
+
     /// 热重载插件（禁用后重新加载）
     ///
-    /// 1. 获取旧句柄的 path
+    /// 1. 从运行时、历史记录或插件目录解析路径
     /// 2. 禁用插件
     /// 3. 重新加载
     pub async fn reload_plugin(
         &mut self,
         name: &str,
+        plugin_dir: &Path,
         config_entries: &[crate::config::PluginEntry],
     ) -> Result<String, String> {
-        // 获取旧句柄的 path
         let path = self
-            .handles
-            .get(name)
-            .map(|h| h.path.clone())
-            .or_else(|| {
-                self.plugin_infos
-                    .iter()
-                    .find(|p| p.name == name)
-                    .and_then(|p| p.path.as_ref().map(PathBuf::from))
-            })
+            .resolve_reload_path(name, plugin_dir)
             .ok_or_else(|| format!("插件 {name} 不存在，无法获取路径"))?;
 
         // 禁用（如果 active，强制等待线程退出以确保DLL解锁）
@@ -686,6 +696,39 @@ mod tests {
 
         manager.clear_load_failure("echo");
         assert!(manager.load_failure_of("echo").is_none());
+    }
+
+    /// 加载失败记录和插件目录里的新文件都要能被重载定位
+    #[test]
+    fn reload_resolves_failed_or_unloaded_plugin_paths() {
+        use crate::plugin::loader::{LoadFailure, LoadFailureKind};
+
+        let mut manager = PluginManager::new();
+        manager.record_load_failure(LoadFailure::new(
+            Path::new("plugins/failed.py"),
+            LoadFailureKind::FeatureDisabled("python-plugin"),
+        ));
+        assert_eq!(
+            manager.resolve_reload_path("failed", Path::new("plugins")),
+            Some(PathBuf::from("plugins/failed.py"))
+        );
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "luo9_manager_reload_{}_{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("fresh.jar"), b"x").unwrap();
+        assert_eq!(
+            manager.resolve_reload_path("fresh", &dir),
+            Some(dir.join("fresh.jar"))
+        );
+        assert!(manager.resolve_reload_path("missing", &dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 从未加载成功的插件也要能禁用：没有线程要停，只清失败记录

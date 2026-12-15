@@ -205,8 +205,11 @@ pub async fn enable_plugin(
 /// 热重载插件（禁用后重新加载）
 pub async fn reload_plugin(
     name: &str,
+    plugin_dir: &std::path::Path,
     config_entries: &[crate::config::PluginEntry],
 ) -> Result<String, String> {
     let mut manager = GLOBAL_PLUGIN_MANAGER.lock().await;
-    manager.reload_plugin(name, config_entries).await
+    manager
+        .reload_plugin(name, plugin_dir, config_entries)
+        .await
 }

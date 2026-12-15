@@ -1,8 +1,8 @@
 //! 插件版本更新的统一写路径：单插件换版、批量一键更新与待更新筛选。
 //!
-//! 下载、禁用旧实例、删除旧文件、按原状态重新加载都收在 `update_installed_plugin`，
+//! 下载、禁用旧实例、原子替换文件、按原状态重新加载都收在 `update_installed_plugin`，
 //! HTTP 处理器只负责解析请求与映射错误。批量入口顺序调用同一个函数，避免出现第二套
-//! 换版逻辑。
+//! 换版逻辑；新版本先完整下载成功，再动旧文件，下载失败时已安装版本保持原样。
 
 use super::mirrors::*;
 use super::plugins::*;
@@ -61,8 +61,9 @@ pub(crate) enum UpdateError {
 
 /// 把已安装插件换到指定版本。
 ///
-/// 这是唯一的换版写路径：启用中的实例先禁用并等待线程退出（释放 DLL 锁），再删旧文件、
-/// 下载新文件，最后按原状态重新加载。直接覆盖正在加载的库是不安全的。
+/// 这是唯一的换版写路径：先完整下载新版字节（失败则旧插件与运行实例都不动），
+/// 再禁用启用中的实例并等待线程退出（释放 DLL 锁），然后用临时文件原子替换旧文件，
+/// 最后按原状态重新加载。直接覆盖正在加载的库是不安全的。
 pub(crate) async fn update_installed_plugin(
     state: &WebuiState,
     name: &str,
@@ -90,6 +91,11 @@ pub(crate) async fn update_installed_plugin(
 
     info!("正在更新插件: {name} -> v{}", version.version);
 
+    // 先把新版本完整下载到内存，下载失败时不碰旧插件，也不打断正在运行的实例
+    let (asset_name, bytes) = fetch_plugin_artifact(state, name, repo, version)
+        .await
+        .map_err(UpdateError::Failed)?;
+
     // 启用中的插件先禁用（强制等待线程退出，确保 DLL 解锁）
     if was_enabled {
         let mut manager = crate::plugin::GLOBAL_PLUGIN_MANAGER.lock().await;
@@ -102,18 +108,14 @@ pub(crate) async fn update_installed_plugin(
         }
     }
 
-    // 删掉旧文件（启用态是原名，禁用态是 .disabled，两处都清）
-    for path in [enabled_path, disabled_path].into_iter().flatten() {
-        if path.exists()
-            && let Err(error) = fs::remove_file(&path)
-        {
-            warn!("删除旧插件文件失败 {}: {error}", path.display());
-        }
-    }
-
-    let target = download_plugin_version(state, name, repo, version)
-        .await
-        .map_err(UpdateError::Failed)?;
+    let old_paths: Vec<PathBuf> = enabled_path
+        .iter()
+        .chain(disabled_path.iter())
+        .cloned()
+        .collect();
+    let target =
+        replace_plugin_file(&dir, &asset_name, &bytes, &old_paths).map_err(UpdateError::Failed)?;
+    save_installed_version(&state.plugin_dir, name, &version.version);
     info!("插件更新成功: {name} v{}", version.version);
 
     if !was_enabled {

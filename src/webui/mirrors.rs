@@ -81,71 +81,11 @@ pub(crate) async fn check_mirrors_health(cache: &Arc<RwLock<Option<MirrorCache>>
         }
     };
 
-    // 并行检查 raw 镜像
-    let raw_futures: Vec<_> = GITHUB_RAW_MIRRORS
-        .iter()
-        .map(|mirror| {
-            let url = format!("{}{}", mirror, MIRROR_TEST_URL);
-            let client = client.clone();
-            async move {
-                let start = std::time::Instant::now();
-                let result = client
-                    .get(&url)
-                    .header("User-Agent", "luo9-bot")
-                    .send()
-                    .await;
-                let latency = start.elapsed().as_millis() as u64;
-
-                MirrorStatus {
-                    url: mirror.to_string(),
-                    latency_ms: latency,
-                    available: result.map(|r| r.status().is_success()).unwrap_or(false),
-                    download_speed: None,
-                }
-            }
-        })
-        .collect();
-
-    // 并行检查 release 镜像（使用相同测试 URL）
-    let release_futures: Vec<_> = GITHUB_RELEASE_MIRRORS
-        .iter()
-        .map(|mirror| {
-            let url = format!("{}{}", mirror, MIRROR_TEST_URL);
-            let client = client.clone();
-            async move {
-                let start = std::time::Instant::now();
-                let result = client
-                    .get(&url)
-                    .header("User-Agent", "luo9-bot")
-                    .send()
-                    .await;
-                let latency = start.elapsed().as_millis() as u64;
-
-                MirrorStatus {
-                    url: mirror.to_string(),
-                    latency_ms: latency,
-                    available: result.map(|r| r.status().is_success()).unwrap_or(false),
-                    download_speed: None,
-                }
-            }
-        })
-        .collect();
-
-    // 等待所有检查完成
-    let (raw_results, release_results) = tokio::join!(
-        futures_util::future::join_all(raw_futures),
-        futures_util::future::join_all(release_futures),
+    // raw 与 release 并行探测，各自过滤可用镜像并按延迟排序
+    let (raw_mirrors, release_mirrors) = tokio::join!(
+        probe_mirrors(&client, GITHUB_RAW_MIRRORS),
+        probe_mirrors(&client, GITHUB_RELEASE_MIRRORS),
     );
-
-    // 过滤可用镜像并按延迟排序
-    let mut raw_mirrors: Vec<_> = raw_results.into_iter().filter(|m| m.available).collect();
-    raw_mirrors.sort_by_key(|m| m.latency_ms);
-
-    let mut release_mirrors: Vec<_> = release_results
-        .into_iter()
-        .filter(|m| m.available)
-        .collect();
-    release_mirrors.sort_by_key(|m| m.latency_ms);
 
     let raw_count = raw_mirrors.len();
     let release_count = release_mirrors.len();
@@ -165,6 +105,38 @@ pub(crate) async fn check_mirrors_health(cache: &Arc<RwLock<Option<MirrorCache>>
         release_count,
         GITHUB_RELEASE_MIRRORS.len()
     );
+}
+
+/// 并行探测一组镜像，返回过滤后的可用镜像（按延迟升序）
+async fn probe_mirrors(client: &reqwest::Client, mirrors: &[&str]) -> Vec<MirrorStatus> {
+    let probes = mirrors.iter().map(|mirror| {
+        let client = client.clone();
+        let url = format!("{}{}", mirror, MIRROR_TEST_URL);
+        let mirror = mirror.to_string();
+        async move {
+            let start = std::time::Instant::now();
+            let result = client
+                .get(&url)
+                .header("User-Agent", "luo9-bot")
+                .send()
+                .await;
+            let latency = start.elapsed().as_millis() as u64;
+            MirrorStatus {
+                url: mirror,
+                latency_ms: latency,
+                available: result.map(|r| r.status().is_success()).unwrap_or(false),
+            }
+        }
+    });
+    let results = futures_util::future::join_all(probes).await;
+    sort_available_mirrors(results)
+}
+
+/// 过滤不可用镜像并按延迟升序排序
+pub(crate) fn sort_available_mirrors(mut mirrors: Vec<MirrorStatus>) -> Vec<MirrorStatus> {
+    mirrors.retain(|mirror| mirror.available);
+    mirrors.sort_by_key(|mirror| mirror.latency_ms);
+    mirrors
 }
 
 /// 获取可用镜像列表（优先使用用户选择，否则按延迟排序）

@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use tracing::{error, info, warn};
 
-use super::bus::Bus;
 use super::runtime::PluginRuntime;
 
 /// 原生 DLL/SO 插件运行时
@@ -44,9 +43,6 @@ impl PluginRuntime for NativeRuntime {
     }
 
     fn stop(&mut self, timeout: Option<std::time::Duration>) -> Result<bool, String> {
-        // 取消所有订阅（触发 sentinel，唤醒阻塞的 wait_pop）
-        self.unsubscribe_all();
-
         match self.thread_handle.take() {
             Some(handle) => Ok(super::runtime::join_thread(handle, timeout)),
             None => Ok(true),
@@ -96,20 +92,6 @@ impl NativeRuntime {
                 .get::<unsafe extern "C" fn()>(b"plugin_main\0")
                 .is_ok()
         }
-    }
-
-    /// 取消所有 topic 的订阅
-    fn unsubscribe_all(&self) {
-        self.subscriber_ids.iter().for_each(|(topic, &sub_id)| {
-            if let Err(e) = Bus::topic(topic).unsubscribe(sub_id) {
-                warn!("插件 {} 取消订阅 {} 失败: {:?}", self.name, topic, e);
-            } else {
-                info!(
-                    "插件 {} 已取消订阅 {} (sub_id={})",
-                    self.name, topic, sub_id
-                );
-            }
-        });
     }
 
     /// 在独立线程中驱动插件的 plugin_main
