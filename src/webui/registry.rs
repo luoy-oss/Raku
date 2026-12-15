@@ -366,11 +366,19 @@ pub(crate) async fn api_plugin_install(
     }
 }
 
-/// 并行请求所有来源，返回最先成功的响应文本。
+/// 并行请求所有来源，返回最先通过 `parse` 校验的结果。
 ///
-/// 不再按列表顺序逐个等待：最慢的来源不会拖住最快可用镜像，所有来源都失败时
-/// 返回最后一个错误。
-pub(crate) async fn fetch_with_fallback(urls: &[String]) -> Result<String, String> {
+/// 来源连接失败、返回非 2xx、读取失败或正文未通过校验都只记 debug 日志并继续
+/// 等待其他来源；全部来源都失败时输出一条中文 WARN 汇总，并返回最后一个错误。
+pub(crate) async fn fetch_validated_with_fallback<T, F>(
+    urls: &[String],
+    source_label: &str,
+    parse: F,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: Fn(&str) -> Result<T, String> + Send + Sync + 'static,
+{
     use futures_util::stream::{FuturesUnordered, StreamExt};
 
     if urls.is_empty() {
@@ -380,11 +388,13 @@ pub(crate) async fn fetch_with_fallback(urls: &[String]) -> Result<String, Strin
         .timeout(std::time::Duration::from_secs(HTTP_TIMEOUT_SECS))
         .build()
         .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))?;
+    let parse = Arc::new(parse);
 
     let mut pending = FuturesUnordered::new();
     for url in urls {
         let client = client.clone();
         let url = url.clone();
+        let parse = Arc::clone(&parse);
         pending.push(async move {
             let response = client
                 .get(&url)
@@ -395,31 +405,40 @@ pub(crate) async fn fetch_with_fallback(urls: &[String]) -> Result<String, Strin
             if !response.status().is_success() {
                 return Err(format!("HTTP {} ({url})", response.status()));
             }
-            response
+            let body = response
                 .text()
                 .await
-                .map_err(|e| format!("读取响应失败 ({url}): {e}"))
-                .map(|body| (url, body))
+                .map_err(|e| format!("读取响应失败 ({url}): {e}"))?;
+            match parse(&body) {
+                Ok(value) => Ok((url, value)),
+                Err(error) => Err(format!("{error} ({url})")),
+            }
         });
     }
 
-    let mut last_err = String::new();
+    let mut errors: Vec<String> = Vec::new();
     while let Some(result) = pending.next().await {
         match result {
-            Ok((url, body)) => {
-                info!("最快来源命中: {}", url);
-                return Ok(body);
+            Ok((url, value)) => {
+                info!("{source_label}命中来源: {}", url);
+                return Ok(value);
             }
             Err(error) => {
-                warn!("来源请求失败: {}", error);
-                last_err = error;
+                debug!("{source_label}来源不可用: {}", error);
+                errors.push(error);
             }
         }
     }
-    if last_err.is_empty() {
-        last_err = "没有可用的请求来源".to_string();
-    }
-    Err(last_err)
+    let summary = errors
+        .last()
+        .cloned()
+        .unwrap_or_else(|| "没有可用的请求来源".to_string());
+    warn!(
+        "{source_label}的所有来源均失败（{} 个来源）: {}",
+        errors.len(),
+        summary
+    );
+    Err(summary)
 }
 
 /// 从一个来源下载完整字节；流中断或长度不符一律视为失败，由调用方换来源。
@@ -557,11 +576,17 @@ pub(crate) async fn download_with_fallback(
     Err(last_err)
 }
 
+/// 把注册表响应正文解析为 `Registry`。
+///
+/// 空正文、代理错误页等非注册表内容都会解析失败，调用方据此把该来源视为不可用。
+pub(crate) fn parse_registry(body: &str) -> Result<Registry, String> {
+    serde_json::from_str(body).map_err(|e| format!("解析注册表失败: {e}"))
+}
+
 pub(crate) async fn fetch_registry_with_mirrors(mirrors: &[String]) -> Result<Registry, String> {
     let mirror_refs: Vec<&str> = mirrors.iter().map(|s| s.as_str()).collect();
     let urls = build_mirrored_urls(REGISTRY_URL, &mirror_refs);
-    let body = fetch_with_fallback(&urls).await?;
-    serde_json::from_str(&body).map_err(|e| format!("解析注册表失败: {e}"))
+    fetch_validated_with_fallback(&urls, "注册表", parse_registry).await
 }
 
 /// GitHub API 缓存 TTL（秒）
@@ -652,7 +677,7 @@ pub(crate) async fn fetch_beta_releases(
         });
     }
 
-    let mut last_err = String::new();
+    let mut errors: Vec<String> = Vec::new();
     let mut saw_rate_limit = false;
     while let Some(result) = pending.next().await {
         match result {
@@ -663,7 +688,7 @@ pub(crate) async fn fetch_beta_releases(
                     entry.fetched_at = std::time::Instant::now();
                     return Ok(entry.releases.clone());
                 }
-                last_err = "上游返回 304，但本地没有可用缓存".to_string();
+                errors.push(format!("上游返回 304，但本地没有可用缓存 ({candidate})"));
             }
             Ok((
                 candidate,
@@ -693,20 +718,24 @@ pub(crate) async fn fetch_beta_releases(
                 if status == 403 {
                     saw_rate_limit = true;
                 }
-                warn!("测试版来源请求失败: {}", error);
-                last_err = error;
+                debug!("测试版来源不可用: {}", error);
+                errors.push(error);
             }
         }
     }
+    let summary = errors
+        .last()
+        .cloned()
+        .unwrap_or_else(|| "GitHub API 没有可用来源".to_string());
     if saw_rate_limit {
         return Err(format!(
-            "GitHub API 访问受限（部分来源返回 403）: {last_err}"
+            "GitHub API 访问受限（部分来源返回 403）: {summary}"
         ));
     }
-    if last_err.is_empty() {
-        return Err("GitHub API 没有可用来源".to_string());
+    if errors.is_empty() {
+        return Err(summary);
     }
-    Err(format!("GitHub API 请求失败: {last_err}"))
+    Err(format!("GitHub API 请求失败: {summary}"))
 }
 
 /// 从 tag_name 解析版本号和通道类型

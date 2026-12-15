@@ -134,7 +134,7 @@
 
 ### GET /api/plugins/{name}/beta-releases
 
-获取指定插件在 GitHub 上的预发布版本列表（含 `tag`、`channel`、`assets`、`published_at`）。直连 GitHub API，带 ETag 缓存，无镜像回退。
+获取指定插件在 GitHub 上的预发布版本列表（含 `tag`、`channel`、`assets`、`published_at`）。并行尝试当前 raw 镜像与 GitHub 直连，带 ETag 缓存；单个来源失败不影响其他来源。
 
 ### PUT /api/plugins/{name}/priority
 
@@ -146,7 +146,7 @@
 
 ### GET /api/registry
 
-获取可用插件列表（含 tags、sdk_version）。
+获取可用插件列表（含 tags、sdk_version）。注册表会并行向当前可用 raw 镜像与 GitHub 直连请求，只接受能解析为注册表的正文；某个来源失败不会中断，全部来源失败时返回 HTTP 502。
 
 ### POST /api/plugins/install/{name}
 
@@ -163,7 +163,7 @@ data: {"plugin_name":"example","status":"success","message":"安装成功","prog
 
 ### GET /api/mirrors
 
-镜像健康状态。
+镜像健康状态。`raw_mirrors` 只包含探测正文能解析为注册表的镜像，`release_mirrors` 只包含探测响应为 ZIP 归档的镜像。
 
 ### PUT /api/mirrors/select
 

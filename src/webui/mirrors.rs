@@ -92,8 +92,18 @@ pub(crate) async fn check_mirrors_health(cache: &Arc<RwLock<Option<MirrorCache>>
 
     // raw 与 release 并行探测，各自过滤可用镜像并按延迟排序
     let (raw_mirrors, release_mirrors) = tokio::join!(
-        probe_mirrors(&client, GITHUB_RAW_MIRRORS, MIRROR_TEST_URL),
-        probe_mirrors(&client, GITHUB_RELEASE_MIRRORS, MIRROR_RELEASE_TEST_URL),
+        probe_mirrors(
+            &client,
+            GITHUB_RAW_MIRRORS,
+            MIRROR_TEST_URL,
+            mirror_serves_registry,
+        ),
+        probe_mirrors(
+            &client,
+            GITHUB_RELEASE_MIRRORS,
+            MIRROR_RELEASE_TEST_URL,
+            mirror_serves_archive,
+        ),
     );
 
     // 更新缓存：某一类探测结果为空时保留上次可用列表，避免短暂抖动把镜像全清掉
@@ -129,11 +139,12 @@ pub(crate) async fn check_mirrors_health(cache: &Arc<RwLock<Option<MirrorCache>>
     );
 }
 
-/// 并行探测一组镜像，返回过滤后的可用镜像（按延迟升序）
+/// 并行探测一组镜像，读取正文并用 `validate` 校验内容，返回按延迟升序的可用镜像。
 async fn probe_mirrors(
     client: &reqwest::Client,
     mirrors: &[&str],
     test_url: &str,
+    validate: fn(&[u8]) -> bool,
 ) -> Vec<MirrorStatus> {
     let probes = mirrors.iter().map(|mirror| {
         let client = client.clone();
@@ -141,21 +152,40 @@ async fn probe_mirrors(
         let mirror = mirror.to_string();
         async move {
             let start = std::time::Instant::now();
-            let result = client
+            let available = match client
                 .get(&url)
                 .header("User-Agent", "luo9-bot")
                 .send()
-                .await;
+                .await
+            {
+                Ok(response) if response.status().is_success() => match response.bytes().await {
+                    Ok(body) => validate(&body),
+                    Err(_) => false,
+                },
+                _ => false,
+            };
             let latency = start.elapsed().as_millis() as u64;
             MirrorStatus {
                 url: mirror,
                 latency_ms: latency,
-                available: result.map(|r| r.status().is_success()).unwrap_or(false),
+                available,
             }
         }
     });
     let results = futures_util::future::join_all(probes).await;
     sort_available_mirrors(results)
+}
+
+/// raw 镜像返回的正文必须能解析为注册表，空正文、跳转页与 HTML 错误页一律判为不可用。
+pub(crate) fn mirror_serves_registry(body: &[u8]) -> bool {
+    std::str::from_utf8(body)
+        .map(|text| super::registry::parse_registry(text).is_ok())
+        .unwrap_or(false)
+}
+
+/// release 镜像探测的是 GitHub 归档，正文应以 ZIP 魔数 `PK` 开头。
+pub(crate) fn mirror_serves_archive(body: &[u8]) -> bool {
+    body.starts_with(b"PK")
 }
 
 /// 过滤不可用镜像并按延迟升序排序

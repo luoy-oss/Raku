@@ -265,9 +265,10 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 注册表获取、插件列表、测试版 API 与插件下载都支持镜像健康检查 + 自动最快来源：
 
-- **分类型健康检查**：raw 镜像探测注册表 JSON，release 镜像探测 GitHub 归档下载，按延迟排序
+- **分类型健康检查**：raw 镜像探测注册表 JSON 并校验正文可解析，release 镜像探测 GitHub 归档并校验 ZIP 魔数，按延迟排序
 - **缓存可用镜像**：每 5 分钟刷新；单轮探测结果为空时保留上次可用列表，缓存为空时自动回退默认镜像列表
-- **自动并行竞争**：注册表、测试版 API、插件列表与下载同时向当前可用镜像和 GitHub 直连发起请求，最先成功且校验通过的来源胜出，不再固定只等 GitHub 直连
+- **自动并行竞争**：注册表、测试版 API、插件列表与下载同时向当前可用镜像和 GitHub 直连发起请求，最先成功且正文校验通过的来源胜出，不再固定只等 GitHub 直连
+- **失败日志聚合**：单个来源失败只写 debug 日志，全部来源都失败时输出一条中文 WARN 汇总；后台预加载拿不到注册表时只记 INFO
 - **回退策略**：缓存已过期仍沿用上次排序并在后台刷新；用户手动选定镜像时优先使用该镜像
 - **错误保留**：WebUI 进度面板保留失败记录直到用户手动关闭，后续成功进度不会自动收起含错误的面板
 - **所有 URL 均使用 HTTPS**
@@ -284,7 +285,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 ## 技术债务
 
-1. **测试覆盖不均**：宿主侧 80 个单元测试，集中在 webui（35 个）、message/history（4 个，摘要与增量游标）、message/napcat（5 个）、connection/sender（4 个）、plugin/loader（6 个，命名、失败原因与文件定位）、plugin/task（7 个，同名覆盖、按名取消、到期匹配、下次触发时间与日期修饰符）、plugin/manager（5 个，存活巡检、加载失败记录、未加载插件禁用与重载路径）、plugin/lifecycle（2 个，等待退出不持有管理器锁、超时结果明确）、plugin/sender（2 个）等；handler 仍无测试
+1. **测试覆盖不均**：宿主侧 82 个单元测试，集中在 webui（37 个）、message/history（4 个，摘要与增量游标）、message/napcat（5 个）、connection/sender（4 个）、plugin/loader（6 个，命名、失败原因与文件定位）、plugin/task（7 个，同名覆盖、按名取消、到期匹配、下次触发时间与日期修饰符）、plugin/manager（5 个，存活巡检、加载失败记录、未加载插件禁用与重载路径）、plugin/lifecycle（2 个，等待退出不持有管理器锁、超时结果明确）、plugin/sender（2 个）等；handler 仍无测试
 2. **错误处理不统一**：三种模式并存——`LNErr`/`Box<dyn Error>`/`String`，应统一为 `LNErr`
 3. **无 rustfmt/clippy 配置文件**：仓库已移除自动 CI 检查工作流（`.github/workflows/ci.yml`），保留 `.github/workflows/build.yml` 与 `.github/workflows/publish.yml` 用于 tag 构建与注册表发布；质量检查需本地手动执行 `cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings`，也还没有 `rustfmt.toml` / `clippy.toml` 去固定细粒度规则
 

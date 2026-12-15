@@ -336,10 +336,13 @@ async fn spawn_http_server(
 }
 
 #[tokio::test]
-async fn fetch_with_fallback_returns_fastest_source() {
+async fn fetch_validated_with_fallback_returns_fastest_source() {
     let (slow, slow_handle) = spawn_http_server("slow", 500).await;
     let (fast, fast_handle) = spawn_http_server("fast", 0).await;
-    let result = fetch_with_fallback(&[slow, fast]).await.unwrap();
+    let urls = [slow, fast];
+    let result = fetch_validated_with_fallback(&urls, "测试", |body| Ok(body.to_string()))
+        .await
+        .unwrap();
     assert_eq!(result, "fast");
     slow_handle.abort();
     fast_handle.await.unwrap();
@@ -379,47 +382,71 @@ async fn fetch_beta_releases_uses_mirrored_api_and_caches() {
     handle.await.unwrap();
 }
 
-// ── fetch_with_fallback 集成测试 ─────────────────────────────
+// ── 来源正文校验与来源竞争测试 ───────────────────────────────
 
 #[tokio::test]
-async fn test_fetch_with_fallback_all_fail() {
+async fn fetch_validated_with_fallback_skips_invalid_body() {
+    // 坏正文来源立刻返回，合法来源稍慢；必须跳过坏正文，等合法来源胜出
+    let (bad, bad_handle) = spawn_http_server("<html>错误页</html>", 0).await;
+    let (good, good_handle) = spawn_http_server(r#"{"plugins":{}}"#, 150).await;
+    let urls = [bad, good];
+    let registry = fetch_validated_with_fallback(&urls, "注册表", parse_registry)
+        .await
+        .unwrap();
+    assert!(registry.plugins.is_empty());
+    bad_handle.abort();
+    good_handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn fetch_validated_with_fallback_rejects_all_invalid_bodies() {
+    let (empty, empty_handle) = spawn_http_server("", 0).await;
+    let (html, html_handle) = spawn_http_server("<html>429 Too Many Requests</html>", 0).await;
+    let urls = [empty, html];
+    let result = fetch_validated_with_fallback(&urls, "注册表", parse_registry).await;
+    assert!(result.is_err(), "所有来源正文都无效时应返回错误");
+    empty_handle.await.unwrap();
+    html_handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn fetch_validated_with_fallback_all_fail() {
     let urls = vec![
-        "https://this-domain-does-not-exist-12345.com/fail".to_string(),
-        "https://this-also-does-not-exist-12345.com/fail".to_string(),
+        "http://127.0.0.1:1/fail".to_string(),
+        "http://127.0.0.1:2/fail".to_string(),
     ];
-    let result = fetch_with_fallback(&urls).await;
+    let result = fetch_validated_with_fallback(&urls, "测试", |body| Ok(body.to_string())).await;
     assert!(result.is_err(), "所有 URL 都失败时应返回错误");
 }
 
 #[tokio::test]
-async fn test_fetch_with_fallback_success() {
-    // 使用 httpbin 的稳定公共端点
-    let urls = vec!["https://httpbin.org/get".to_string()];
-    let result = fetch_with_fallback(&urls).await;
-    assert!(result.is_ok(), "正常 URL 应成功: {:?}", result.err());
-    let body = result.unwrap();
-    assert!(body.contains("url"), "响应应包含 url 字段");
+async fn fetch_validated_with_fallback_empty_urls() {
+    let urls: Vec<String> = vec![];
+    let result =
+        fetch_validated_with_fallback::<String, _>(&urls, "测试", |body| Ok(body.to_string()))
+            .await;
+    assert!(result.is_err(), "空 URL 列表应返回错误");
 }
 
-#[tokio::test]
-async fn test_fetch_with_fallback_first_fails_second_succeeds() {
-    let urls = vec![
-        "https://this-domain-does-not-exist-12345.com/fail".to_string(),
-        "https://httpbin.org/get".to_string(),
-    ];
-    let result = fetch_with_fallback(&urls).await;
+#[test]
+fn parse_registry_rejects_empty_html_and_unrelated_json() {
+    assert!(parse_registry(r#"{"plugins":{}}"#).is_ok());
+    assert!(parse_registry("").is_err());
+    assert!(parse_registry("<html>429</html>").is_err());
     assert!(
-        result.is_ok(),
-        "第一个失败后应 fallback 到第二个: {:?}",
-        result.err()
+        parse_registry("{}").is_err(),
+        "缺少 plugins 字段的 JSON 不是注册表"
     );
 }
 
-#[tokio::test]
-async fn test_fetch_with_fallback_empty_urls() {
-    let urls: Vec<String> = vec![];
-    let result = fetch_with_fallback(&urls).await;
-    assert!(result.is_err(), "空 URL 列表应返回错误");
+#[test]
+fn mirror_probe_validates_response_body() {
+    assert!(mirror_serves_registry(br#"{"plugins":{}}"#));
+    assert!(!mirror_serves_registry(b""));
+    assert!(!mirror_serves_registry(b"<html>429</html>"));
+    assert!(!mirror_serves_registry(b"\xff\xfe"));
+    assert!(mirror_serves_archive(b"PK\x03\x04"));
+    assert!(!mirror_serves_archive(b"<html>error</html>"));
 }
 
 // ── 配置补丁合并 ──────────────────────────────────────────────

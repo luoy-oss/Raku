@@ -32,7 +32,7 @@ pub(crate) use std::fs;
 pub(crate) use std::path::PathBuf;
 pub(crate) use std::sync::Arc;
 pub(crate) use tokio::sync::{RwLock, broadcast};
-pub(crate) use tracing::{info, warn};
+pub(crate) use tracing::{debug, info, warn};
 
 pub(crate) use crate::utils::logger;
 pub(crate) use tower_http::cors::CorsLayer;
@@ -371,7 +371,7 @@ pub async fn start(host: &str, port: u16, plugin_dir: String, config_token: Stri
                 );
             }
             Err(e) => {
-                warn!("获取注册表失败，跳过测试版预加载: {}", e);
+                info!("暂时无法获取注册表，跳过测试版预加载: {}", e);
             }
         }
     });
