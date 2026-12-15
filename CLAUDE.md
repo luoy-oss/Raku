@@ -175,7 +175,7 @@ src/
 │   ├── version.rs       # 插件版本查询：luo9_version → luo9_version_reply（5s 超时）
 │   ├── data.rs          # PluginData 枚举（Message | MetaEvent | Notice | Request）
 │   ├── sender.rs        # luo9_send 接收器，路由发送请求到 Sender
-│   └── task.rs          # luo9_task_miso 请求接收器 + 6 字段 cron 调度器（支持 ? L W #）+ TaskRegistry
+│   └── task.rs          # luo9_task_miso 请求接收器 + 6 字段 cron 调度器（支持 ? L W #）+ TaskRegistry（快照含下次触发时间）
 ├── webui/
 │   ├── mod.rs           # WebUI 入口：状态、路由表、鉴权中间件、静态资源
 │   ├── mirrors.rs       # 镜像健康检查、镜像选择、镜像 URL 拼装
@@ -245,7 +245,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 | `/api/registry` | GET | 获取可用插件列表（含 tags、sdk_version） | 是 |
 | `/api/logs` | GET | 增量获取日志（`?after=N`） | 是 |
 | `/api/messages` | GET | 最近收到与发出的消息（`?after=N`） | 是 |
-| `/api/tasks` | GET | 调度器中的定时任务列表 | 是 |
+| `/api/tasks` | GET | 调度器中的定时任务列表（含 next_run 下次触发时间） | 是 |
 | `/api/tasks/{name}/trigger` | POST | 立即触发一次定时任务 | 是 |
 | `/api/tasks/{name}` | DELETE | 取消定时任务 | 是 |
 | `/api/config/path` | GET | 当前使用的配置文件路径 | 是 |
@@ -281,7 +281,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 ## 技术债务
 
-1. **测试覆盖不均**：宿主侧 68 个单元测试，集中在 webui（29 个）、message/history（4 个，摘要与增量游标）、message/napcat（5 个）、connection/sender（4 个）、plugin/loader（6 个，命名、失败原因与文件定位）、plugin/task（3 个）、plugin/manager（5 个，存活巡检、加载失败记录、未加载插件禁用与重载路径）、plugin/sender（2 个）等；handler 仍无测试
+1. **测试覆盖不均**：宿主侧 72 个单元测试，集中在 webui（29 个）、message/history（4 个，摘要与增量游标）、message/napcat（5 个）、connection/sender（4 个）、plugin/loader（6 个，命名、失败原因与文件定位）、plugin/task（7 个，同名覆盖、按名取消、到期匹配、下次触发时间与日期修饰符）、plugin/manager（5 个，存活巡检、加载失败记录、未加载插件禁用与重载路径）、plugin/sender（2 个）等；handler 仍无测试
 2. **错误处理不统一**：三种模式并存——`LNErr`/`Box<dyn Error>`/`String`，应统一为 `LNErr`
 3. **无 rustfmt/clippy 配置文件**：CI 已跑 `cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings`（`.github/workflows/ci.yml`），但还没有 `rustfmt.toml` / `clippy.toml` 去固定细粒度规则
 

@@ -211,12 +211,15 @@ data: {"plugin_name":"example","status":"success","message":"安装成功","prog
     {
       "name": "daily_report",
       "cron": "0 0 9 * * *",
-      "payload": "任意字符串"
+      "payload": "任意字符串",
+      "next_run": 1797469200
     }
   ],
   "total": 1
 }
 ```
+
+`next_run` 是下一次触发时间的 Unix 时间戳（秒）：宿主按本地时区匹配 cron 后换算，任务在 9 年内没有任何匹配时刻（例如 `0 0 0 30 2 *`）时为 `null`。WebUI 按浏览器本地时间显示「下次触发」，`null` 显示为「无匹配时间」。
 
 ### POST /api/tasks/{name}/trigger
 

@@ -1,7 +1,7 @@
 // src/plugin/task.rs
 // luo9_task 总线接收 + 轻量 cron 调度器（6 字段，支持 ? L W #）
 
-use chrono::{Datelike, NaiveDate, Timelike};
+use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use std::collections::HashSet;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
@@ -26,14 +26,15 @@ impl FieldSet {
             FieldSet::Values(set) => set.contains(&value),
             FieldSet::LastDay => value == ctx.last_day_of_month,
             FieldSet::LastWeekday(w) => {
-                let last = last_weekday_of_month(ctx.year, ctx.month, *w);
-                last == Some(value)
+                last_weekday_of_month(ctx.year, ctx.month, *w) == Some(ctx.day)
+                    && normalize_weekday(*w) == value
             }
             FieldSet::NearestWeekday(day) => {
                 nearest_weekday(ctx.year, ctx.month, *day) == Some(value)
             }
             FieldSet::NthWeekday { weekday, n } => {
-                nth_weekday(ctx.year, ctx.month, *weekday, *n) == Some(value)
+                nth_weekday(ctx.year, ctx.month, *weekday, *n) == Some(ctx.day)
+                    && normalize_weekday(*weekday) == value
             }
         }
     }
@@ -42,8 +43,23 @@ impl FieldSet {
 struct MatchContext {
     year: i32,
     month: u32,
+    day: u32,
     last_day_of_month: u32,
 }
+
+impl MatchContext {
+    fn for_date(date: NaiveDate) -> Self {
+        Self {
+            year: date.year(),
+            month: date.month(),
+            day: date.day(),
+            last_day_of_month: last_day_of_month(date.year(), date.month()),
+        }
+    }
+}
+
+/// 下次触发时间的最大搜索天数：覆盖 2100 年非闰年造成的 8 年闰日空档
+const MAX_SEARCH_DAYS: u32 = 366 * 9;
 
 struct CronTime {
     second: u32,
@@ -51,7 +67,6 @@ struct CronTime {
     hour: u32,
     day: u32,
     month: u32,
-    weekday: u32,
     year: i32,
 }
 
@@ -88,23 +103,81 @@ impl CronExpr {
     }
 
     fn matches(&self, time: &CronTime) -> bool {
-        let ctx = MatchContext {
-            year: time.year,
-            month: time.month,
-            last_day_of_month: last_day_of_month(time.year, time.month),
+        let Some(date) = NaiveDate::from_ymd_opt(time.year, time.month, time.day) else {
+            return false;
         };
+        let ctx = MatchContext::for_date(date);
+        self.months.contains(&time.month)
+            && self.date_matches(date, &ctx)
+            && self.time_matches(time.hour, time.minute, time.second, &ctx)
+    }
 
+    /// 从 `from` 之后（严格晚于当前秒）找下一次匹配的本地时间
+    fn next_after(&self, from: NaiveDateTime) -> Option<NaiveDateTime> {
+        let start = from + Duration::seconds(1);
+        let start_date = start.date();
+        let start_hms = (start.hour(), start.minute(), start.second());
+        // 时间字段本身就不可能匹配时直接返回，避免逐日空转
+        self.first_matching_time(&MatchContext::for_date(start_date), 0, 0, 0)?;
+
+        let mut date = start_date;
+        for _ in 0..MAX_SEARCH_DAYS {
+            if self.months.contains(&date.month()) {
+                let ctx = MatchContext::for_date(date);
+                if self.date_matches(date, &ctx) {
+                    let (hour, minute, second) = if date == start_date {
+                        start_hms
+                    } else {
+                        (0, 0, 0)
+                    };
+                    if let Some(time) = self.first_matching_time(&ctx, hour, minute, second) {
+                        return Some(date.and_time(time));
+                    }
+                }
+            }
+            date = date.succ_opt()?;
+        }
+        None
+    }
+
+    fn date_matches(&self, date: NaiveDate, ctx: &MatchContext) -> bool {
         // 日和周的互斥规则：任一为 ? 则跳过该字段
-        let day_ok = self.days.matches(time.day, &ctx);
-        let wd = if time.weekday == 0 { 7 } else { time.weekday }; // chrono: 0=Sun → 7
-        let wd_ok = self.weekdays.matches(wd, &ctx);
+        let weekday = normalize_weekday(date.weekday().num_days_from_sunday());
+        self.days.matches(date.day(), ctx) && self.weekdays.matches(weekday, ctx)
+    }
 
-        self.seconds.matches(time.second, &ctx)
-            && self.minutes.matches(time.minute, &ctx)
-            && self.hours.matches(time.hour, &ctx)
-            && self.months.contains(&time.month)
-            && day_ok
-            && wd_ok
+    fn time_matches(&self, hour: u32, minute: u32, second: u32, ctx: &MatchContext) -> bool {
+        self.seconds.matches(second, ctx)
+            && self.minutes.matches(minute, ctx)
+            && self.hours.matches(hour, ctx)
+    }
+
+    /// 在指定日期内找不早于 `(hour, minute, second)` 的最早匹配时刻
+    fn first_matching_time(
+        &self,
+        ctx: &MatchContext,
+        hour: u32,
+        minute: u32,
+        second: u32,
+    ) -> Option<NaiveTime> {
+        for h in hour..=23 {
+            if !self.hours.matches(h, ctx) {
+                continue;
+            }
+            let minute_start = if h == hour { minute } else { 0 };
+            for m in minute_start..=59 {
+                if !self.minutes.matches(m, ctx) {
+                    continue;
+                }
+                let second_start = if h == hour && m == minute { second } else { 0 };
+                for s in second_start..=59 {
+                    if self.seconds.matches(s, ctx) {
+                        return NaiveTime::from_hms_opt(h, m, s);
+                    }
+                }
+            }
+        }
+        None
     }
 }
 
@@ -301,6 +374,11 @@ fn last_day_of_month(year: i32, month: u32) -> u32 {
     days_in_month(year, month)
 }
 
+/// chrono 的 0=周日统一映射成 7，与 cron 周字段的 1-7 口径一致
+fn normalize_weekday(weekday: u32) -> u32 {
+    if weekday == 0 { 7 } else { weekday }
+}
+
 /// 当月最后一个 weekday（0=Sun..7=Sun）
 fn last_weekday_of_month(year: i32, month: u32, weekday: u32) -> Option<u32> {
     let last = days_in_month(year, month);
@@ -381,6 +459,14 @@ pub struct TaskSnapshot {
     pub name: String,
     pub cron: String,
     pub payload: String,
+    /// 下一次触发时间（Unix 秒，宿主本地时区）；未来搜索窗口内无匹配时为 None
+    pub next_run: Option<u64>,
+}
+
+/// 本地时间转 Unix 时间戳；夏令时歧义取较早时刻，不存在的本地时刻返回 None
+fn local_timestamp(time: NaiveDateTime) -> Option<u64> {
+    let datetime = time.and_local_timezone(Local).earliest()?;
+    u64::try_from(datetime.timestamp()).ok()
 }
 
 /// 调度器的任务表。写入者只有调度器线程（持写锁），其余模块只读快照。
@@ -424,13 +510,14 @@ impl TaskRegistry {
             .collect()
     }
 
-    fn snapshot(&self) -> Vec<TaskSnapshot> {
+    fn snapshot(&self, now: NaiveDateTime) -> Vec<TaskSnapshot> {
         self.tasks
             .iter()
             .map(|task| TaskSnapshot {
                 name: task.name.clone(),
                 cron: task.cron_raw.clone(),
                 payload: task.payload.clone(),
+                next_run: task.cron.next_after(now).and_then(local_timestamp),
             })
             .collect()
     }
@@ -515,7 +602,6 @@ pub fn start_scheduler() -> tokio::task::JoinHandle<()> {
                         hour: now.hour(),
                         day: now.day(),
                         month: now.month(),
-                        weekday: now.weekday().num_days_from_sunday(),
                         year: now.year(),
                     };
                     with_registry_read(|tasks| {
@@ -575,7 +661,8 @@ fn with_registry_read<R>(visit: impl FnOnce(&TaskRegistry) -> R) -> Option<R> {
 
 /// 当前调度器里的任务快照；调度器尚未启动时返回空列表
 pub fn task_snapshots() -> Vec<TaskSnapshot> {
-    with_registry_read(TaskRegistry::snapshot).unwrap_or_default()
+    let now = Local::now().naive_local();
+    with_registry_read(|tasks| tasks.snapshot(now)).unwrap_or_default()
 }
 
 /// 手动触发一次任务；任务不存在时返回 false
@@ -674,8 +761,25 @@ mod tests {
             hour: 9,
             day: 11,
             month: 12,
-            weekday: 5,
             year: 2026,
+        }
+    }
+
+    fn naive_at(second: u32) -> NaiveDateTime {
+        NaiveDate::from_ymd_opt(2026, 12, 11)
+            .unwrap()
+            .and_hms_opt(9, 30, second)
+            .unwrap()
+    }
+
+    fn cron_time(time: NaiveDateTime) -> CronTime {
+        CronTime {
+            second: time.second(),
+            minute: time.minute(),
+            hour: time.hour(),
+            day: time.day(),
+            month: time.month(),
+            year: time.year(),
         }
     }
 
@@ -690,7 +794,7 @@ mod tests {
             "同名任务应被覆盖，登记结果返回 false"
         );
 
-        let snapshot = registry.snapshot();
+        let snapshot = registry.snapshot(naive_at(0));
         assert_eq!(snapshot.len(), 2);
         assert_eq!(snapshot[0].name, "alpha");
         assert_eq!(snapshot[0].cron, "0 * * * * *", "快照应反映覆盖后的 cron");
@@ -706,7 +810,7 @@ mod tests {
         assert!(registry.cancel("alpha"));
         assert!(!registry.cancel("alpha"), "重复取消应返回 false");
 
-        let snapshot = registry.snapshot();
+        let snapshot = registry.snapshot(naive_at(0));
         assert_eq!(snapshot.len(), 1);
         assert_eq!(snapshot[0].name, "beta");
     }
@@ -731,5 +835,137 @@ mod tests {
             vec!["every_second", "top_of_minute"]
         );
         assert_eq!(due_names(&registry, &at(1)), vec!["every_second"]);
+    }
+
+    /// 下次触发从当前秒的下一秒开始找，跨分钟和跨天都要正确进位
+    #[test]
+    fn next_after_moves_past_current_second_and_rolls_over() {
+        let from = NaiveDate::from_ymd_opt(2026, 12, 15)
+            .unwrap()
+            .and_hms_opt(9, 30, 0)
+            .unwrap();
+
+        let every_second = CronExpr::parse("* * * * * *").unwrap();
+        assert_eq!(
+            every_second.next_after(from),
+            Some(from + Duration::seconds(1))
+        );
+
+        let top_of_minute = CronExpr::parse("0 * * * * *").unwrap();
+        let next = top_of_minute.next_after(from).unwrap();
+        assert_eq!(
+            next,
+            NaiveDate::from_ymd_opt(2026, 12, 15)
+                .unwrap()
+                .and_hms_opt(9, 31, 0)
+                .unwrap()
+        );
+        assert!(top_of_minute.matches(&cron_time(next)));
+
+        let daily = CronExpr::parse("0 0 9 * * *").unwrap();
+        let next = daily.next_after(from).unwrap();
+        assert_eq!(
+            next,
+            NaiveDate::from_ymd_opt(2026, 12, 16)
+                .unwrap()
+                .and_hms_opt(9, 0, 0)
+                .unwrap()
+        );
+        assert!(daily.matches(&cron_time(next)));
+    }
+
+    /// L、W、# 这类日期修饰符也要能算出下一次匹配
+    #[test]
+    fn next_after_supports_day_modifiers() {
+        let from = NaiveDate::from_ymd_opt(2026, 12, 15)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap();
+
+        let last_day = CronExpr::parse("0 0 0 L * *").unwrap();
+        assert_eq!(
+            last_day.next_after(from),
+            Some(
+                NaiveDate::from_ymd_opt(2026, 12, 31)
+                    .unwrap()
+                    .and_hms_opt(0, 0, 0)
+                    .unwrap()
+            )
+        );
+
+        let last_friday = CronExpr::parse("0 0 0 * * 5L").unwrap();
+        assert_eq!(
+            last_friday.next_after(from),
+            Some(
+                NaiveDate::from_ymd_opt(2026, 12, 25)
+                    .unwrap()
+                    .and_hms_opt(0, 0, 0)
+                    .unwrap()
+            )
+        );
+
+        let third_tuesday = CronExpr::parse("0 0 0 * * 2#3").unwrap();
+        let from_first = NaiveDate::from_ymd_opt(2026, 12, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        assert_eq!(
+            third_tuesday.next_after(from_first),
+            Some(
+                NaiveDate::from_ymd_opt(2026, 12, 15)
+                    .unwrap()
+                    .and_hms_opt(0, 0, 0)
+                    .unwrap()
+            )
+        );
+
+        let nearest_weekday = CronExpr::parse("0 0 0 15W * *").unwrap();
+        let from_august = NaiveDate::from_ymd_opt(2026, 8, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        assert_eq!(
+            nearest_weekday.next_after(from_august),
+            Some(
+                NaiveDate::from_ymd_opt(2026, 8, 14)
+                    .unwrap()
+                    .and_hms_opt(0, 0, 0)
+                    .unwrap()
+            )
+        );
+    }
+
+    /// 不可能日期与越界时间字段不能拖垮搜索，应返回 None
+    #[test]
+    fn next_after_returns_none_for_unmatchable_expressions() {
+        let from = NaiveDate::from_ymd_opt(2026, 12, 15)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        let impossible_day = CronExpr::parse("0 0 0 30 2 *").unwrap();
+        assert_eq!(impossible_day.next_after(from), None);
+
+        let invalid_time = CronExpr::parse("60 * * * * *").unwrap();
+        assert_eq!(invalid_time.next_after(from), None);
+    }
+
+    /// 任务快照要把下一次触发时间一并暴露给 WebUI
+    #[test]
+    fn snapshot_exposes_next_run_timestamp() {
+        let mut registry = TaskRegistry::default();
+        registry.schedule(task("daily", "0 0 9 * * *"));
+        let now = NaiveDate::from_ymd_opt(2026, 12, 15)
+            .unwrap()
+            .and_hms_opt(9, 30, 0)
+            .unwrap();
+        let expected = local_timestamp(
+            NaiveDate::from_ymd_opt(2026, 12, 16)
+                .unwrap()
+                .and_hms_opt(9, 0, 0)
+                .unwrap(),
+        );
+        let snapshot = registry.snapshot(now);
+        assert_eq!(snapshot[0].next_run, expected);
+        assert!(snapshot[0].next_run.is_some());
     }
 }

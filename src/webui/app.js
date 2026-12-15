@@ -398,6 +398,11 @@
     return new Date(timestamp * 1000).toLocaleTimeString('zh-CN', { hour12: false });
   }
 
+  function formatNextRun(timestamp) {
+    if (!timestamp) return '无匹配时间';
+    return new Date(timestamp * 1000).toLocaleString('zh-CN', { hour12: false });
+  }
+
   // 供页面上的「刷新」按钮调用
   window.refreshMessages = refreshMessages;
 
@@ -433,6 +438,7 @@
             <div class="plugin-name">${esc(t.name)}</div>
             <div class="plugin-stats">
               <span class="stat-badge" title="cron：秒 分 时 日 月 周">⏱ ${esc(t.cron)}</span>
+              <span class="stat-badge" title="下一次触发时间">⏭ ${esc(formatNextRun(t.next_run))}</span>
             </div>
             <div class="plugin-file" title="${esc(t.payload)}">payload: ${esc(shorten(t.payload, 80)) || '（空）'}</div>
           </div>

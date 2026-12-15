@@ -50,7 +50,8 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 ### ⏰ 定时任务
 
-列出 cron 调度器里当前生效的任务（由插件通过 `luo9_task_miso` 注册），可以手动触发一次或取消。
+列出 cron 调度器里当前生效的任务（由插件通过 `luo9_task_miso` 注册），每条显示 cron 与下次触发时间，可以手动触发一次或取消。
+下次触发时间按宿主本地时区推演，页面以浏览器本地时间展示；表达式在 9 年内没有匹配时刻时显示「无匹配时间」。
 同名任务注册会覆盖旧条目，任务名就是主键。
 
 ### ⚙️ 配置
@@ -95,7 +96,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 | `/api/registry` | GET | 插件商店列表 |
 | `/api/logs` | GET | 增量日志（`?after=N`） |
 | `/api/messages` | GET | 最近收发消息（`?after=N`） |
-| `/api/tasks` | GET | 调度器中的定时任务 |
+| `/api/tasks` | GET | 调度器中的定时任务（含下次触发时间） |
 | `/api/tasks/{name}/trigger` | POST | 立即触发一次定时任务 |
 | `/api/tasks/{name}` | DELETE | 取消定时任务 |
 | `/api/config/path` | GET | 当前配置文件路径 |
