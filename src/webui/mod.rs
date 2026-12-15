@@ -3,14 +3,15 @@
 //! 各 API 按职责拆分在同级子模块中，路由表仍是唯一的入口清单。
 
 mod config_api;
+mod messages;
 mod mirrors;
 mod plugins;
 mod registry;
 mod system;
 mod tasks;
-mod update;
 #[cfg(test)]
 mod tests;
+mod update;
 
 // 子模块统一复用这些导入，避免每个文件重复声明同一串 axum 类型
 pub(crate) use axum::{
@@ -37,6 +38,7 @@ pub(crate) use crate::utils::logger;
 pub(crate) use tower_http::cors::CorsLayer;
 
 use self::config_api::*;
+use self::messages::*;
 use self::mirrors::*;
 use self::plugins::*;
 use self::registry::*;
@@ -128,9 +130,6 @@ struct MirrorStatus {
     url: String,
     latency_ms: u64,
     available: bool,
-    /// 下载速度（KB/s），仅在测试时填充
-    #[serde(skip_serializing_if = "Option::is_none")]
-    download_speed: Option<f64>,
 }
 
 /// 镜像健康检查缓存
@@ -154,8 +153,6 @@ pub struct WebuiState {
     pub mirror_cache: Arc<RwLock<Option<MirrorCache>>>,
     /// 用户手动选择的镜像（None 表示自动选择最优）
     pub user_selected_mirror: Arc<RwLock<Option<String>>>,
-    /// WebSocket 连接状态
-    pub ws_connected: Arc<RwLock<bool>>,
     /// GitHub API 缓存：repo → BetaCacheEntry
     pub beta_cache: Arc<RwLock<HashMap<String, BetaCacheEntry>>>,
 }
@@ -260,13 +257,7 @@ fn generate_token() -> String {
     format!("{:016x}", timestamp.wrapping_mul(pid as u128))
 }
 
-pub async fn start(
-    host: &str,
-    port: u16,
-    plugin_dir: String,
-    config_token: String,
-    ws_connected: bool,
-) {
+pub async fn start(host: &str, port: u16, plugin_dir: String, config_token: String) {
     // token 生成逻辑：配置为空时随机生成
     let token = if config_token.is_empty() {
         let generated = generate_token();
@@ -298,7 +289,6 @@ pub async fn start(
         progress_tx,
         mirror_cache: mirror_cache.clone(),
         user_selected_mirror: user_selected_mirror.clone(),
-        ws_connected: Arc::new(RwLock::new(ws_connected)),
         beta_cache,
     });
 
@@ -349,7 +339,13 @@ pub async fn start(
                         break;
                     }
 
-                    match fetch_beta_releases(&beta_cache_for_preload, &plugin.repo).await {
+                    match fetch_beta_releases(
+                        &beta_cache_for_preload,
+                        &available_mirrors,
+                        &plugin.repo,
+                    )
+                    .await
+                    {
                         Ok(releases) => {
                             if !releases.is_empty() {
                                 info!("预加载测试版: {} ({}个)", name, releases.len());
@@ -406,6 +402,7 @@ pub async fn start(
         .route("/api/plugins/install/{name}", post(api_plugin_install))
         .route("/api/registry", get(api_registry))
         .route("/api/logs", get(api_logs))
+        .route("/api/messages", get(api_messages))
         .route("/api/tasks", get(api_tasks))
         .route("/api/tasks/{name}/trigger", post(api_task_trigger))
         .route("/api/tasks/{name}", delete(api_task_cancel))

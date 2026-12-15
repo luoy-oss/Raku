@@ -10,20 +10,28 @@
 
 ```bash
 git clone https://github.com/luoy-oss/luo9_bot.git
-cd luo9_bot/rust
+cd luo9_bot
 ```
 
 ## 改配置
+
+仓库里只跟踪示例配置 `config/example.toml`，先复制一份再改：
+
+```bash
+cp config/example.toml config/default.toml
+```
 
 编辑 `config/default.toml`，把 Napcat 的连接信息填上：
 
 ```toml
 [napcat]
+# reverse：反向 WS 收事件（默认）；forward：直接消费 API 正向 WS 上的事件
+event_source = "reverse"
 ws_client_host = "127.0.0.1"
-ws_client_port = 3001
+ws_client_port = 7000
 ws_server_host = "127.0.0.1"
-ws_server_port = 23001
-timeout_seconds = 30
+ws_server_port = 3000
+timeout_seconds = 10
 token = ""
 
 [plugins]
@@ -52,7 +60,7 @@ cargo run
 
 ```
 INFO  luo9_bot 启动中...
-INFO  WebSocket 接收器已连接: ws://127.0.0.1:3001
+INFO  WebSocket 接收器已连接: ws://127.0.0.1:7000
 INFO  插件系统初始化完成
 INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 INFO  luo9_bot 已就绪
@@ -72,11 +80,14 @@ INFO  luo9_bot 已就绪
 
 ### 自己编译
 
+示例插件在独立仓库 [plugin-rust-example](https://github.com/luo9-bot/plugin-rust-example)：
+
 ```bash
-cd plugin/example/rust
+git clone https://github.com/luo9-bot/plugin-rust-example.git
+cd plugin-rust-example
 cargo build --release
-cp target/release/*.dll ../../plugins/   # Windows
-cp target/release/*.so ../../plugins/    # Linux
+# Windows：把 target/release/*.dll 复制到 luo9_bot/plugins/
+# Linux：把 target/release/*.so 复制到 luo9_bot/plugins/
 ```
 
 装好后重启机器人，在 QQ 群里发 `/echo 你好` 试试。

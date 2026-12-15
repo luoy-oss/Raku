@@ -1,9 +1,7 @@
 // src/plugin/bus.rs
 
 pub use luo9_sdk::bus::{Bus, BusError};
-use tracing::{debug, error, info, warn};
-
-use super::data::PluginData;
+use tracing::{error, info, warn};
 
 pub const TOPIC_MESSAGE: &str = "luo9_message";
 pub const TOPIC_META_EVENT: &str = "luo9_meta_event";
@@ -16,30 +14,6 @@ pub const TOPIC_SENT: &str = "luo9_sent";
 pub use luo9_sdk::napcat::TOPIC_RESPONSE;
 pub const TOPIC_VERSION: &str = "luo9_version";
 pub const TOPIC_VERSION_REPLY: &str = "luo9_version_reply";
-
-pub fn publish_data(data: &PluginData) {
-    let topic_name = match data {
-        PluginData::Message(_) => TOPIC_MESSAGE,
-        PluginData::MetaEvent(_) => TOPIC_META_EVENT,
-        PluginData::Notice(_) => TOPIC_NOTICE,
-        PluginData::Request(_) => TOPIC_REQUEST,
-    };
-
-    let payload = match serde_json::to_string(data) {
-        Ok(json) => json,
-        Err(e) => {
-            error!("序列化 PluginData 失败: {}", e);
-            return;
-        }
-    };
-
-    debug!("消息推送内容: {}", payload);
-    let topic = Bus::topic(topic_name);
-    match topic.publish(&payload) {
-        Ok(()) => debug!("已发布到 topic: {}", topic_name),
-        Err(e) => error!("发布到 topic {} 失败: {:?}", topic_name, e),
-    }
-}
 
 /// 一个在独立 tokio task 中运行的 topic 接收循环
 ///

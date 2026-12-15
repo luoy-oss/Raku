@@ -72,7 +72,8 @@ pub extern "C" fn plugin_main() {
 }
 ```
 
-宿主会在独立线程里调用它。如果 panic 了，宿主会捕获，不会带崩整个机器人。
+宿主会在独立线程里调用它。原生插件的入口是 `extern "C"` 函数，Rust 在 C ABI 边界遇到 panic 会直接 abort 进程——宿主会先把 panic 位置和消息写进日志，但**不会**把机器人拉回来，所以 `plugin_main` 里该自己兜住错误。
+Python / Java / JavaScript 插件跑在宿主嵌入的运行时里，Rust 侧的 panic 会被 `catch_unwind` 捕获、线程结束，再由存活巡检摘出分发链。
 
 ## 下一步
 

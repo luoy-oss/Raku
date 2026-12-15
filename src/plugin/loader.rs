@@ -58,6 +58,28 @@ pub fn plugin_name_from_file_name(file_name: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+/// 在插件目录里按插件名和启停状态查找官方识别的插件文件。
+///
+/// `disabled = false` 找启用态文件，`disabled = true` 找 `.disabled` 文件；
+/// 目录、文本文件以及无法推导出插件名的条目都不会命中。
+pub fn find_plugin_file(dir: &Path, name: &str, disabled: bool) -> Option<PathBuf> {
+    fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            if !path.is_file() {
+                return false;
+            }
+            path.file_name()
+                .and_then(|file_name| file_name.to_str())
+                .is_some_and(|file_name| {
+                    file_name.ends_with(".disabled") == disabled
+                        && plugin_name_from_file_name(file_name).as_deref() == Some(name)
+                })
+        })
+}
+
 /// 一个插件文件没能跑起来的原因。
 ///
 /// 这些原因以前只落在日志里，用户看不到；现在它们是宿主状态的一部分，
@@ -398,15 +420,6 @@ impl PluginLoader {
                 .and_then(|e| e.to_str())
                 .is_some_and(is_plugin_extension)
     }
-
-    /// 重新加载单个插件
-    pub fn reload_single(
-        &self,
-        path: &Path,
-        id: usize,
-    ) -> Result<(PluginInfo, PluginHandle), LoadFailure> {
-        self.load_single(path, id)
-    }
 }
 
 /// 独立的单个插件加载函数（供 enable_plugin / reload_plugin 调用）
@@ -508,5 +521,34 @@ mod tests {
             LoadFailureKind::NotInWhitelist.message(),
             "auto_load = false 且未列入 [[plugins.plugins]]"
         );
+    }
+
+    /// 目录里的文件按插件名 + 启停状态定位，目录项和无关文件不命中
+    #[test]
+    fn find_plugin_file_matches_name_state_and_skips_directories() {
+        use super::find_plugin_file;
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("luo9_loader_find_{}_{stamp}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("echo.dll"), b"x").unwrap();
+        std::fs::write(dir.join("other.py.disabled"), b"x").unwrap();
+        std::fs::create_dir_all(dir.join("fake.dll")).unwrap();
+
+        assert_eq!(
+            find_plugin_file(&dir, "echo", false),
+            Some(dir.join("echo.dll"))
+        );
+        assert_eq!(
+            find_plugin_file(&dir, "other", true),
+            Some(dir.join("other.py.disabled"))
+        );
+        assert!(find_plugin_file(&dir, "echo", true).is_none());
+        assert!(find_plugin_file(&dir, "fake", false).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

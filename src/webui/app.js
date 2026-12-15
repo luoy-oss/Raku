@@ -69,6 +69,7 @@
     initTabs();
     initUpload();
     initLogs();
+    initMessages();
     initConfirm();
     initDownloadProgress();
     initVisibilityHandler();
@@ -108,6 +109,8 @@
         if (btn.dataset.tab === 'mirrors') refreshMirrors();
         // 切换到定时任务时加载
         if (btn.dataset.tab === 'tasks') refreshTasks();
+        // 切换到消息页时重新拉整份流水
+        if (btn.dataset.tab === 'messages') refreshMessages(true);
       });
     });
   }
@@ -300,6 +303,109 @@
     }
   }
 
+  // ── 消息流水 ───────────────────────────
+  let messageSeq = 0;
+  let messageRecords = [];
+
+  function initMessages() {
+    const auto = document.getElementById('msg-auto-refresh');
+    const direction = document.getElementById('msg-direction');
+    const keyword = document.getElementById('msg-keyword');
+    if (auto) auto.addEventListener('change', () => { if (auto.checked) refreshMessages(false); });
+    if (direction) direction.addEventListener('change', renderMessages);
+    if (keyword) keyword.addEventListener('input', renderMessages);
+
+    // 只在「消息」页可见、开着自动刷新、页面在前台时轮询
+    setInterval(() => {
+      const panel = document.getElementById('tab-messages');
+      if (!panel || !panel.classList.contains('active')) return;
+      if (auto && !auto.checked) return;
+      if (document.hidden) return;
+      refreshMessages(false);
+    }, 3000);
+  }
+
+  // reset 为 true 时清空本地游标，重新拉整份缓冲（切换标签页时用）
+  async function refreshMessages(reset) {
+    const list = document.getElementById('msg-list');
+    const empty = document.getElementById('messages-empty');
+    if (!list || !empty) return;
+    if (reset) {
+      messageSeq = 0;
+      messageRecords = [];
+    }
+    try {
+      const resp = await fetch(apiUrl(`/api/messages?after=${messageSeq}`));
+      const data = await resp.json();
+      if (Array.isArray(data.records) && data.records.length > 0) {
+        messageRecords = messageRecords.concat(data.records).slice(-200);
+      }
+      if (typeof data.last_seq === 'number') messageSeq = data.last_seq;
+      renderMessages();
+    } catch (e) {
+      console.error('获取消息流水失败:', e);
+    }
+  }
+
+  function renderMessages() {
+    const list = document.getElementById('msg-list');
+    const empty = document.getElementById('messages-empty');
+    if (!list || !empty) return;
+
+    const direction = document.getElementById('msg-direction')?.value || '';
+    const keyword = (document.getElementById('msg-keyword')?.value || '').trim().toLowerCase();
+    const rows = messageRecords.filter(record => {
+      if (direction && record.direction !== direction) return false;
+      if (!keyword) return true;
+      return String(record.peer_id).includes(keyword)
+        || String(record.sender_id).includes(keyword)
+        || (record.sender_name || '').toLowerCase().includes(keyword)
+        || (record.text || '').toLowerCase().includes(keyword);
+    });
+
+    const count = document.getElementById('messages-count');
+    if (count) count.textContent = messageRecords.length;
+
+    if (rows.length === 0) {
+      list.innerHTML = '';
+      empty.style.display = '';
+      return;
+    }
+    empty.style.display = 'none';
+
+    // 只有原本贴着底部才自动滚动，避免打断向上翻看
+    const stick = list.scrollHeight - list.scrollTop - list.clientHeight < 24;
+    list.innerHTML = rows.map(record => {
+      const dirLabel = record.direction === 'in' ? '收到' : '发出';
+      const chatLabel = record.chat === 'group' ? '群聊' : '私聊';
+      const sender = record.direction === 'in'
+        ? (record.sender_name || String(record.sender_id))
+        : '洛玖';
+      const text = record.text || '[非文本消息]';
+      return `<div class="msg-item msg-${record.direction}">
+        <span class="msg-dir">${dirLabel}</span>
+        <span class="msg-badge">${chatLabel} ${record.peer_id}</span>
+        <span class="msg-sender" title="${esc(sender)}">${esc(sender)}</span>
+        <span class="msg-text" title="${esc(text)}">${esc(text)}</span>
+        <span class="msg-time">${formatClock(record.time)}</span>
+      </div>`;
+    }).join('');
+    if (stick) list.scrollTop = list.scrollHeight;
+  }
+
+  function formatClock(timestamp) {
+    if (!timestamp) return '--:--:--';
+    return new Date(timestamp * 1000).toLocaleTimeString('zh-CN', { hour12: false });
+  }
+
+  function formatNextRun(timestamp) {
+    if (!timestamp) return '无匹配时间';
+    return new Date(timestamp * 1000).toLocaleString('zh-CN', { hour12: false });
+  }
+
+  // 供页面上的「刷新」按钮调用
+  window.refreshMessages = refreshMessages;
+
   // ── 定时任务 ───────────────────────────
   function shorten(text, max) {
     if (!text) return '';
@@ -332,6 +438,7 @@
             <div class="plugin-name">${esc(t.name)}</div>
             <div class="plugin-stats">
               <span class="stat-badge" title="cron：秒 分 时 日 月 周">⏱ ${esc(t.cron)}</span>
+              <span class="stat-badge" title="下一次触发时间">⏭ ${esc(formatNextRun(t.next_run))}</span>
             </div>
             <div class="plugin-file" title="${esc(t.payload)}">payload: ${esc(shorten(t.payload, 80)) || '（空）'}</div>
           </div>
@@ -592,12 +699,18 @@
       showToast(data.message || '一键更新完成', data.ok);
       (data.results || []).filter(r => !r.ok).forEach(r => {
         console.warn('插件更新失败:', r.name, r.message);
+        updateDownloadProgress({
+          status: 'error',
+          message: `插件 ${r.name} 更新失败: ${r.message}`,
+          progress: null,
+        });
       });
       refreshInstalled();
       refreshStore();
       refreshStatus();
     } catch (e) {
       showToast('一键更新失败: ' + e.message, false);
+      updateDownloadProgress({ status: 'error', message: '一键更新失败: ' + e.message, progress: null });
       refreshUpdateAllButton();
     }
   };
@@ -722,11 +835,13 @@
         refreshStore();
         refreshStatus();
       } else {
+        updateDownloadProgress({ status: 'error', message: data.message || '安装失败', progress: null });
         btn.disabled = false;
         btn.textContent = '安装';
       }
     } catch (e) {
       showToast('请求失败: ' + e.message, false);
+      updateDownloadProgress({ status: 'error', message: '请求失败: ' + e.message, progress: null });
     }
   };
 
@@ -758,16 +873,20 @@
         refreshStore();
         refreshStatus();
       } else {
+        updateDownloadProgress({ status: 'error', message: data.message || '更新失败', progress: null });
         btn.disabled = false;
         btn.textContent = '更新';
       }
     } catch (e) {
       showToast('请求失败: ' + e.message, false);
+      updateDownloadProgress({ status: 'error', message: '请求失败: ' + e.message, progress: null });
     }
   };
 
   // ── 下载进度 ───────────────────────────
   let downloadEventSource = null;
+  let downloadErrors = [];
+  let progressHideTimer = null;
 
   function initDownloadProgress() {
     // 建立 SSE 连接接收下载进度
@@ -783,9 +902,9 @@
           const progress = JSON.parse(event.data);
           updateDownloadProgress(progress);
 
-          // 下载完成或失败时，延迟隐藏进度面板
-          if (progress.status === 'success' || progress.status === 'error') {
-            setTimeout(() => hideDownloadProgress(), 3000);
+          // 只有成功且面板里没有错误才自动收起；错误保留到用户手动关闭
+          if (progress.status === 'success' && downloadErrors.length === 0) {
+            scheduleHideDownloadProgress(3000);
           }
         } catch (e) {
           console.error('解析下载进度失败:', e);
@@ -802,6 +921,10 @@
   }
 
   function showDownloadProgress(pluginName) {
+    if (progressHideTimer) {
+      clearTimeout(progressHideTimer);
+      progressHideTimer = null;
+    }
     let panel = document.getElementById('download-progress');
     if (!panel) {
       panel = document.createElement('div');
@@ -813,24 +936,32 @@
     panel.innerHTML = `
       <div class="download-progress-header">
         <span class="download-progress-icon">📦</span>
-        <span class="download-progress-title">正在安装 ${esc(pluginName)}</span>
+        <span class="download-progress-title">正在处理 ${esc(pluginName)}</span>
+        <button class="download-progress-close" title="关闭" onclick="closeDownloadProgress()">×</button>
       </div>
       <div class="download-progress-bar-container">
         <div class="download-progress-bar" id="download-progress-bar"></div>
       </div>
       <div class="download-progress-message" id="download-progress-message">准备中...</div>
+      <div class="download-progress-errors" id="download-progress-errors"></div>
     `;
+    // 重新渲染面板时把之前累积的错误带回来，避免被新一轮更新进度清掉
+    renderDownloadErrors();
 
     panel.classList.add('show');
   }
 
   function updateDownloadProgress(progress) {
+    const panel = document.getElementById('download-progress');
+    if (!panel) return;
     const bar = document.getElementById('download-progress-bar');
     const message = document.getElementById('download-progress-message');
 
-    if (bar && progress.progress !== null && progress.progress !== undefined) {
-      bar.style.width = `${Math.round(progress.progress * 100)}%`;
-
+    if (bar) {
+      bar.classList.remove('error', 'success');
+      if (progress.progress !== null && progress.progress !== undefined) {
+        bar.style.width = `${Math.round(progress.progress * 100)}%`;
+      }
       // 根据状态改变颜色
       if (progress.status === 'error') {
         bar.classList.add('error');
@@ -839,7 +970,21 @@
       }
     }
 
+    if (progress.status === 'error') {
+      if (progressHideTimer) {
+        clearTimeout(progressHideTimer);
+        progressHideTimer = null;
+      }
+      panel.classList.add('show');
+      const text = progress.message || '操作失败';
+      if (!downloadErrors.includes(text)) {
+        downloadErrors.push(text);
+        renderDownloadErrors();
+      }
+    }
+
     if (message) {
+      message.classList.remove('error', 'success');
       message.textContent = progress.message;
 
       // 根据状态改变样式
@@ -851,13 +996,38 @@
     }
   }
 
+  function renderDownloadErrors() {
+    const container = document.getElementById('download-progress-errors');
+    if (!container) return;
+    container.innerHTML = downloadErrors
+      .map(text => `<div class="download-progress-error">${esc(text)}</div>`)
+      .join('');
+  }
+
+  function scheduleHideDownloadProgress(delay) {
+    if (downloadErrors.length > 0) return;
+    if (progressHideTimer) clearTimeout(progressHideTimer);
+    progressHideTimer = setTimeout(() => {
+      progressHideTimer = null;
+      hideDownloadProgress();
+    }, delay);
+  }
+
   function hideDownloadProgress() {
+    if (progressHideTimer) {
+      clearTimeout(progressHideTimer);
+      progressHideTimer = null;
+    }
     const panel = document.getElementById('download-progress');
     if (panel) {
       panel.classList.remove('show');
-      setTimeout(() => panel.remove(), 300);
     }
   }
+
+  window.closeDownloadProgress = function () {
+    downloadErrors = [];
+    hideDownloadProgress();
+  };
 
   // ── 上传 ───────────────────────────────
   function initUpload() {
@@ -1092,6 +1262,7 @@
   }, 3000);
 
   // ── Toast ──────────────────────────────
+  let toastTimer = null;
   function showToast(message, ok) {
     const toast = document.getElementById('toast');
     toast.textContent = message;
@@ -1099,7 +1270,11 @@
     // 触发 reflow 以重新播放动画
     void toast.offsetWidth;
     toast.classList.add('show');
-    setTimeout(() => toast.classList.remove('show'), 3000);
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toastTimer = null;
+      toast.classList.remove('show');
+    }, ok ? 3000 : 6000);
   }
   window.showToast = showToast;
 
@@ -1305,6 +1480,7 @@
       setCheck('cfg-auto-load', config.plugins.auto_load);
     }
     if (config.webui) {
+      setCheck('cfg-webui-enabled', config.webui.enabled);
       setVal('cfg-webui-host', config.webui.host);
       setVal('cfg-webui-port', config.webui.port);
       setVal('cfg-webui-token', config.webui.token);
@@ -1351,6 +1527,7 @@
         auto_load: getCheck('cfg-auto-load'),
       },
       webui: {
+        enabled: getCheck('cfg-webui-enabled'),
         host: getVal('cfg-webui-host'),
         port: parseInt(getVal('cfg-webui-port'), 10) || 27080,
         token: getVal('cfg-webui-token'),

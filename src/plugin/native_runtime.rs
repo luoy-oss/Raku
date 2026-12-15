@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use tracing::{error, info, warn};
 
-use super::bus::Bus;
 use super::runtime::PluginRuntime;
 
 /// 原生 DLL/SO 插件运行时
@@ -44,9 +43,6 @@ impl PluginRuntime for NativeRuntime {
     }
 
     fn stop(&mut self, timeout: Option<std::time::Duration>) -> Result<bool, String> {
-        // 取消所有订阅（触发 sentinel，唤醒阻塞的 wait_pop）
-        self.unsubscribe_all();
-
         match self.thread_handle.take() {
             Some(handle) => Ok(super::runtime::join_thread(handle, timeout)),
             None => Ok(true),
@@ -97,21 +93,6 @@ impl NativeRuntime {
                 .is_ok()
         }
     }
-
-    /// 取消所有 topic 的订阅
-    fn unsubscribe_all(&self) {
-        self.subscriber_ids.iter().for_each(|(topic, &sub_id)| {
-            if let Err(e) = Bus::topic(topic).unsubscribe(sub_id) {
-                warn!("插件 {} 取消订阅 {} 失败: {:?}", self.name, topic, e);
-            } else {
-                info!(
-                    "插件 {} 已取消订阅 {} (sub_id={})",
-                    self.name, topic, sub_id
-                );
-            }
-        });
-    }
-
 
     /// 在独立线程中驱动插件的 plugin_main
     fn run_plugin(lib: Arc<Library>, plugin_name: &str, subscriber_ids: HashMap<String, usize>) {
@@ -182,15 +163,11 @@ impl NativeRuntime {
 
             info!("插件 {} 线程启动", plugin_name);
 
-            let name = plugin_name.to_string();
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                plugin_main();
-            }));
-
-            match result {
-                Ok(()) => info!("插件 {} 已正常退出", name),
-                Err(e) => error!("插件 {} panic: {:?}", name, e),
-            }
+            // 入口是 extern "C" 函数：Rust 在 C ABI 边界遇到 panic 会直接 abort，
+            // catch_unwind 永远拿不到插件内部的 panic，所以这里不再假装兜住它。
+            // 进程退出前 panic hook（src/lib.rs）会先记下 panic 的位置与消息。
+            plugin_main();
+            info!("插件 {} 已正常退出", plugin_name);
         }
     }
 }

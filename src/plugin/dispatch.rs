@@ -100,7 +100,10 @@ fn dispatch_payload(
                 }
             }
             Err(e) => {
-                error!("[dispatch] 定向分发{}到 {} 失败: {:?}", label, entry.name, e);
+                error!(
+                    "[dispatch] 定向分发{}到 {} 失败: {:?}",
+                    label, entry.name, e
+                );
                 if let Ok(mut manager) = GLOBAL_PLUGIN_MANAGER.try_lock() {
                     manager.update_error_stats(&entry.name);
                 }
@@ -177,7 +180,12 @@ mod tests {
 
     const TEST_TOPIC: &str = "luo9_dispatch_test";
 
-    fn entry(name: &str, priority: i32, block: bool, message_sub_id: Option<usize>) -> DispatchEntry {
+    fn entry(
+        name: &str,
+        priority: i32,
+        block: bool,
+        message_sub_id: Option<usize>,
+    ) -> DispatchEntry {
         DispatchEntry {
             name: name.to_string(),
             priority,

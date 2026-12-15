@@ -3,7 +3,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 
 use super::dispatch::update_dispatch_list;
 use super::handle::PluginHandle;
@@ -62,6 +62,14 @@ pub struct PluginManager {
     handles: HashMap<String, PluginHandle>,
     /// 没能跑起来的插件与原因，按插件名索引；重载成功后清除
     load_failures: Vec<LoadFailure>,
+}
+
+/// 停止流程阶段一的结果：要么无需等待，要么已摘出句柄等待锁外退出。
+pub(crate) enum StopStart {
+    /// 没有运行中的实例，消息说明当前状态
+    Idle(String),
+    /// 已取消订阅并摘出分发列表，调用方需在锁外等待句柄退出
+    Waiting(PluginHandle),
 }
 
 impl Default for PluginManager {
@@ -129,11 +137,6 @@ impl PluginManager {
         self.plugin_infos.iter().find(|p| p.name == name)
     }
 
-    /// 按名称获取可变插件信息
-    pub fn get_plugin_info_mut(&mut self, name: &str) -> Option<&mut PluginInfo> {
-        self.plugin_infos.iter_mut().find(|p| p.name == name)
-    }
-
     /// 按名称更新插件版本
     pub fn update_plugin_version(&mut self, name: &str, version: &str) {
         if let Some(info) = self.plugin_infos.iter_mut().find(|p| p.name == name) {
@@ -152,70 +155,39 @@ impl PluginManager {
             });
     }
 
-    /// 禁用插件（运行时热禁用）
+    /// 禁用阶段一：在管理器锁内完成状态变更，把等待线程退出留给锁外。
     ///
-    /// 1. 取消所有 topic 订阅（触发 sentinel，插件线程退出）
-    /// 2. 等待线程退出（普通禁用最多 500ms，force=true 时一直等）
-    /// 3. 标记为 inactive
-    /// 4. 从 handles 中移除（释放 Runtime，解锁 DLL 文件等资源）
-    /// 5. 更新分发列表
-    pub async fn disable_plugin(&mut self, name: &str, force: bool) -> Result<String, String> {
-        // 没有句柄说明插件从未加载成功（缺 plugin_main / feature 未启用 / 白名单未列）：
-        // 没有线程要停，只清掉失败记录，文件重命名交给调用方
-        if !self.handles.contains_key(name) {
+    /// 取消所有 topic 订阅后立即标记 inactive、摘出句柄并刷新分发列表，所以调用方
+    /// 接下来即使等待插件线程退出，管理器锁也是释放的，WebUI 仍能读取插件列表。
+    /// 有运行中的句柄时返回 StopStart::Waiting，调用方负责在管理器锁外等待退出；
+    /// 没有运行中的实例时返回 StopStart::Idle，文件重命名/替换可以继续。
+    pub(crate) fn begin_stop(&mut self, name: &str) -> Result<StopStart, String> {
+        let Some(mut handle) = self.handles.remove(name) else {
+            // 从未加载成功的插件没有线程要停，只清掉旧的失败记录。
             self.clear_load_failure(name);
-            return Ok(format!("插件 {name} 未在运行，无需卸载"));
-        }
-
-        // 获取句柄
-        let handle = self
-            .handles
-            .get_mut(name)
-            .ok_or_else(|| format!("插件 {name} 不存在"))?;
+            return Ok(StopStart::Idle(format!("插件 {name} 未在运行，无需卸载")));
+        };
 
         if !handle.active {
-            return Err(format!("插件 {name} 已经是禁用状态"));
+            if let Some(info) = self.plugin_infos.iter_mut().find(|p| p.name == name) {
+                info.active = false;
+            }
+            return Ok(StopStart::Idle(format!("插件 {name} 已经是禁用状态")));
         }
 
-        info!("正在禁用插件: {} (force={})", name, force);
+        info!("正在禁用插件: {name}");
 
-        // 1. 取消所有订阅（会立即唤醒阻塞的 wait_pop）
+        // 取消所有订阅（会立即唤醒阻塞的 wait_pop）
         handle.unsubscribe_all();
-
-        // 2. 等待线程退出
-        let timeout = if force {
-            // 删除/替换插件文件前必须真的等到线程结束
-            None
-        } else {
-            Some(std::time::Duration::from_millis(500))
-        };
-        let exited = handle.wait_exit(timeout);
-
-        if exited {
-            info!("插件 {} 线程已退出", name);
-        } else {
-            warn!(
-                "插件 {} 线程未在 500ms 内退出，已标记为 inactive，线程将在后台收尾",
-                name
-            );
-        }
-
-        // 3. 标记为 inactive
         handle.active = false;
-
-        // 更新 PluginInfo
         if let Some(info) = self.plugin_infos.iter_mut().find(|p| p.name == name) {
             info.active = false;
         }
 
-        // 4. 从 handles 中移除（释放 Runtime，解锁 DLL 文件等资源）
-        self.handles.remove(name);
+        // 立刻重建分发列表：等待线程退出时不再向它投递消息，也不占用后面的优先级名额。
+        update_dispatch_list(self.get_dispatch_list());
 
-        // 5. 更新分发列表
-        let entries = self.get_dispatch_list();
-        update_dispatch_list(entries);
-
-        Ok(format!("插件 {name} 已禁用"))
+        Ok(StopStart::Waiting(handle))
     }
 
     /// 启用插件（运行时热加载）
@@ -282,46 +254,51 @@ impl PluginManager {
         Ok(format!("插件 {name} 已启用并加载"))
     }
 
-    /// 热重载插件（禁用后重新加载）
-    ///
-    /// 1. 获取旧句柄的 path
-    /// 2. 禁用插件
-    /// 3. 重新加载
-    pub async fn reload_plugin(
-        &mut self,
-        name: &str,
-        config_entries: &[crate::config::PluginEntry],
-    ) -> Result<String, String> {
-        // 获取旧句柄的 path
-        let path = self
-            .handles
+    /// 解析重载目标路径：运行句柄 → 插件信息 → 加载失败记录 → 插件目录扫描。
+    fn resolve_reload_path(&self, name: &str, plugin_dir: &Path) -> Option<PathBuf> {
+        self.handles
             .get(name)
-            .map(|h| h.path.clone())
+            .map(|handle| handle.path.clone())
             .or_else(|| {
                 self.plugin_infos
                     .iter()
-                    .find(|p| p.name == name)
-                    .and_then(|p| p.path.as_ref().map(PathBuf::from))
+                    .find(|info| info.name == name)
+                    .and_then(|info| info.path.as_ref().map(PathBuf::from))
             })
+            .or_else(|| {
+                self.load_failure_of(name)
+                    .map(|failure| failure.path.clone())
+            })
+            .or_else(|| super::loader::find_plugin_file(plugin_dir, name, false))
+    }
+
+    /// 热重载阶段一：解析目标路径并摘出运行中的句柄。
+    ///
+    /// 与 begin_stop 一样只做管理器锁内的状态变更；调用方在锁外等待句柄退出后，
+    /// 再重新加锁调用 enable_plugin。返回的路径已按「运行句柄 → 插件信息 →
+    /// 加载失败记录 → 插件目录」的顺序解析完成。
+    pub(crate) fn detach_for_reload(
+        &mut self,
+        name: &str,
+        plugin_dir: &Path,
+    ) -> Result<(PathBuf, Option<PluginHandle>), String> {
+        let path = self
+            .resolve_reload_path(name, plugin_dir)
             .ok_or_else(|| format!("插件 {name} 不存在，无法获取路径"))?;
 
-        // 禁用（如果 active，强制等待线程退出以确保DLL解锁）
-        if self.handles.get(name).is_some_and(|handle| handle.active) {
-            match self.disable_plugin(name, true).await {
-                Ok(_) => {}
-                Err(e) => {
-                    error!("禁用插件 {} 失败: {}", name, e);
-                    return Err(format!("禁用插件 {name} 失败: {e}"));
-                }
+        let handle = if self.handles.get(name).is_some_and(|handle| handle.active) {
+            match self.begin_stop(name)? {
+                StopStart::Waiting(handle) => Some(handle),
+                StopStart::Idle(_) => None,
             }
-        }
+        } else {
+            // 已经不运行的旧句柄直接释放，等 enable_plugin 重新加载时再创建新句柄。
+            self.handles.remove(name);
+            None
+        };
 
-        // 确保旧句柄已移除
-        self.handles.remove(name);
         self.plugin_infos.retain(|p| p.name != name);
-
-        // 重新加载
-        self.enable_plugin(name, &path, config_entries).await
+        Ok((path, handle))
     }
 
     /// 获取优先级分发列表（按优先级降序）
@@ -348,8 +325,8 @@ impl PluginManager {
 
     /// 摘除已退出的插件，返回本轮被摘除的插件名
     ///
-    /// 插件线程可能在宿主不知情的情况下结束：`plugin_main` 自己返回，或者 panic 被
-    /// `catch_unwind` 捕获。此时它仍是分发列表里的活跃成员，消息会继续投进一个没人消费的
+    /// 插件线程可能在宿主不知情的情况下结束：`plugin_main` 自己返回，或者嵌入式运行时的
+    /// panic 被 `catch_unwind` 兜住后线程结束。此时它仍是分发列表里的活跃成员，消息会继续投进一个没人消费的
     /// 无界队列；如果它还开着 `block_enabled`，后面的插件就再也收不到消息。
     ///
     /// 这里做三件事：取消订阅、标记 inactive、重建分发列表。**句柄保留**——动态库与文件路径
@@ -405,16 +382,6 @@ impl PluginManager {
         } else {
             Err(format!("插件 {name} 不存在"))
         }
-    }
-
-    /// 获取统计信息
-    pub fn get_stats(&self) -> String {
-        let active = self.handles.values().filter(|h| h.active).count();
-        format!(
-            "插件统计: 总数={}, 活跃={}",
-            self.plugin_infos.len(),
-            active
-        )
     }
 
     /// 更新插件消息统计
@@ -703,21 +670,56 @@ mod tests {
         assert!(manager.load_failure_of("echo").is_none());
     }
 
-    /// 从未加载成功的插件也要能禁用：没有线程要停，只清失败记录
-    #[tokio::test]
-    async fn disable_never_loaded_plugin_is_not_an_error() {
+    /// 加载失败记录和插件目录里的新文件都要能被重载定位
+    #[test]
+    fn reload_resolves_failed_or_unloaded_plugin_paths() {
         use crate::plugin::loader::{LoadFailure, LoadFailureKind};
 
         let mut manager = PluginManager::new();
         manager.record_load_failure(LoadFailure::new(
-            std::path::Path::new("plugins/echo.py"),
+            Path::new("plugins/failed.py"),
+            LoadFailureKind::FeatureDisabled("python-plugin"),
+        ));
+        assert_eq!(
+            manager.resolve_reload_path("failed", Path::new("plugins")),
+            Some(PathBuf::from("plugins/failed.py"))
+        );
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "luo9_manager_reload_{}_{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("fresh.jar"), b"x").unwrap();
+        assert_eq!(
+            manager.resolve_reload_path("fresh", &dir),
+            Some(dir.join("fresh.jar"))
+        );
+        assert!(manager.resolve_reload_path("missing", &dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 从未加载成功的插件也要能禁用：没有线程要停，只清失败记录
+    #[test]
+    fn begin_stop_never_loaded_plugin_is_not_an_error() {
+        use crate::plugin::loader::{LoadFailure, LoadFailureKind};
+
+        let mut manager = PluginManager::new();
+        manager.record_load_failure(LoadFailure::new(
+            Path::new("plugins/echo.py"),
             LoadFailureKind::FeatureDisabled("python-plugin"),
         ));
 
-        let message = manager
-            .disable_plugin("echo", false)
-            .await
-            .expect("从未加载的插件禁用不应报错");
+        let StopStart::Idle(message) = manager
+            .begin_stop("echo")
+            .expect("从未加载的插件禁用不应报错")
+        else {
+            panic!("没有句柄时不应进入等待退出阶段");
+        };
         assert!(message.contains("未在运行"));
         // 文件被禁用后 WebUI 应显示「已停止」，而不是继续挂着「加载失败」
         assert!(manager.load_failure_of("echo").is_none());

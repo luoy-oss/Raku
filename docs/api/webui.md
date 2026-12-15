@@ -14,8 +14,19 @@
 获取运行状态。
 
 ```json
-{ "uptime": 3600, "plugin_count": 5, "plugin_dir": "plugins" }
+{
+  "start_timestamp": 1797000000,
+  "plugin_count": 5,
+  "plugins": [],
+  "plugin_dir": "plugins",
+  "bot_version": "0.1.0-beta.16",
+  "webui_version": "1.0.0",
+  "ws_connected": true
+}
 ```
+
+`start_timestamp` 是进程启动的 Unix 时间戳（秒），前端用它加本地耗时显示运行时长；
+`ws_connected` 是当前 NapCat API 连接状态；`plugins` 给出与 `/api/plugins` 同结构的扫描结果。
 
 ### GET /api/plugins
 
@@ -25,6 +36,9 @@
 [
   {
     "name": "example_plugin",
+    "file": "example_plugin.dll",
+    "enabled": true,
+    "version": "0.2.0",
     "priority": 100,
     "block_enabled": false,
     "active": true
@@ -62,15 +76,18 @@
     "meta_event_count": 2,
     "request_count": 0,
     "avg_response_time_ms": 0.35,
-    "last_response_time_ms": 0.21
+    "last_response_time_ms": 0.21,
+    "error_count": 0,
+    "last_active_secs": 12
   }
 ]
 ```
 
 ### POST /api/plugins/upload
 
-上传插件文件（`multipart/form-data`，字段名 `file`）。接受 `.dll` / `.so` / `.py` / `.jar` / `.js`，
-落盘后需重启宿主（或重新加载）才会进入运行时。
+上传插件文件（`multipart/form-data`，字段名 `file`）。接受 `.dll` / `.so` / `.py` / `.jar` / `.js`；
+文件名必须是纯插件文件名，包含 `/`、`\` 或 `..` 的路径式名称会被拒绝，文件只会写进 `plugin_dir`。
+落盘后可在插件列表点「重载」加载，或重启宿主。
 
 ### DELETE /api/plugins/{name}
 
@@ -86,16 +103,18 @@
 
 ### POST /api/plugins/{name}/reload
 
-热重载插件（禁用后重新启用）。
+热重载插件（禁用后重新启用）。加载失败、刚上传或管理器里还没有运行记录的插件也可以用这个接口
+按 `plugin_dir` 里的文件定位后加载。
 
 ### POST /api/plugins/{name}/update?version=xxx
 
 更新已安装插件；`version` 省略时更新到注册表中的最新稳定版，指定 `0.1.0-beta.N` 这类测试版时会按需拉取 release 列表。进度通过 `/api/download-progress` 推送。
+替换旧文件前最多等待插件线程退出 5 秒；超时返回 500 与中文错误，旧插件文件及 `.versions.json` 不变。等待期间 `GET /api/plugins` 与 `GET /api/plugins/stats` 仍可正常响应。
 
 ### POST /api/plugins/update-all
 
 一键把已安装插件升到注册表里的最新稳定版（测试版仍走单插件 `?version=`）。注册表只拉取一次，
-候选按插件名排序串行更新；单个插件失败不会中断批次，失败原因随结果返回。
+候选按插件名排序串行更新；单个插件失败不会中断批次，失败原因随结果返回。单个插件强制停止超时只记为该插件失败，不修改它的旧文件与版本记录。
 
 ```json
 {
@@ -156,6 +175,33 @@ data: {"plugin_name":"example","status":"success","message":"安装成功","prog
 
 增量获取日志（`?after=N`）。
 
+### GET /api/messages
+
+增量获取最近收到与发出的消息（`?after=N`，语义与 `/api/logs` 一致）。
+
+缓冲只存在内存里，保留最近 200 条，重启后清空。
+
+```json
+{
+  "records": [
+    {
+      "seq": 12,
+      "direction": "in",
+      "chat": "group",
+      "peer_id": 123456,
+      "sender_id": 10001,
+      "sender_name": "群名片或昵称",
+      "message_id": 456,
+      "text": "折叠空白并截断到 180 字的消息摘要",
+      "time": 1797000000
+    }
+  ],
+  "last_seq": 12
+}
+```
+
+`direction` 取 `in`（NapCat 推给宿主）或 `out`（宿主经 NapCat 发出），`chat` 取 `group` 或 `private`。
+
 ### GET /api/tasks
 
 列出 cron 调度器里当前生效的定时任务（任务由插件通过 `luo9_task_miso` 注册）。
@@ -166,12 +212,15 @@ data: {"plugin_name":"example","status":"success","message":"安装成功","prog
     {
       "name": "daily_report",
       "cron": "0 0 9 * * *",
-      "payload": "任意字符串"
+      "payload": "任意字符串",
+      "next_run": 1797469200
     }
   ],
   "total": 1
 }
 ```
+
+`next_run` 是下一次触发时间的 Unix 时间戳（秒）：宿主按本地时区匹配 cron 后换算，任务在 9 年内没有任何匹配时刻（例如 `0 0 0 30 2 *`）时为 `null`。WebUI 按浏览器本地时间显示「下次触发」，`null` 显示为「无匹配时间」。
 
 ### POST /api/tasks/{name}/trigger
 
@@ -219,9 +268,13 @@ data: {"plugin_name":"example","status":"success","message":"安装成功","prog
 
 ## 错误响应
 
+失败响应统一使用 `ok` 字段：
+
 ```json
-{ "success": false, "message": "错误信息" }
+{ "ok": false, "message": "错误信息" }
 ```
+
+成功响应同样带 `ok: true` 与中文 `message`；鉴权失败直接返回 `401` 与上面的错误结构。
 
 | 状态码 | 说明 |
 |---|---|

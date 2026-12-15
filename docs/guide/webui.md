@@ -22,56 +22,94 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 ## 功能标签页
 
-### 🏠 首页
+顶部统计条常驻显示运行时间、插件数量与 Napcat 连接状态，下面按标签页组织功能。
 
-运行状态概览：运行时间、插件数量、插件目录路径。
+### 🧩 已安装
 
-### 🔌 插件管理
+插件列表与上传区：
 
 | 功能 | 说明 |
 |---|---|
-| 启用/禁用 | 运行时启用或禁用插件 |
-| 热重载 | 禁用后重新加载插件 |
-| 优先级调整 | 设置插件处理消息的优先级 |
-| 阻断开关 | 是否阻止低优先级插件接收消息 |
-| 上传插件 | 上传 .dll/.so 文件 |
+| 启用/禁用 | 运行时启用或禁用插件；禁用会把文件改名成 `.disabled` |
+| 热重载 | 禁用后按原路径重新加载；加载失败、刚上传或未运行的插件也能从插件目录定位后加载，插件代码不用改 |
+| 优先级调整 | 数字越大越先收到消息 |
+| 阻断开关 | 打开后，这个插件处理完的消息不再往下分发 |
+| 上传插件 | 拖拽或选择 `.dll` / `.so` / `.py` / `.jar` / `.js`，只接受纯文件名（拒绝路径分隔符），保存后可点「重载」加载 |
 | 删除插件 | 删除插件文件 |
+| 状态标记 | 「⚠ 未运行」= 线程已退出；「ⓘ 加载失败」= 从来没跑起来，条目上直接写原因 |
 
-### 📝 日志查看
+### 💬 消息
 
-实时查看机器人日志，支持增量加载和自动滚动。
-
-### ⚙️ 配置编辑
-
-在线编辑 TOML 配置文件，保存后自动生效。
+显示宿主最近收到和发出的各 200 条消息：方向、群聊/私聊、群号或对方 QQ 号、发送者、摘要与时间。
+支持按方向筛选、关键词搜索和自动刷新。缓冲只在内存里，重启后清空。
 
 ### 🏪 插件商店
 
 从注册表下载安装插件，支持镜像健康检查和下载进度实时推送。
 商店页还提供「⚡ 一键更新」，一次把已安装插件升到最新稳定版；测试版仍通过单插件版本下拉切换。
+更新、安装、删除、重载会先停止旧实例：等待线程退出最多 5 秒，超时中止并保留旧文件；等待在管理器锁之外进行，
+刷新「已安装」列表不会因此卡住或清空。下载进度面板会保留失败信息直到手动关闭，后续更新进度不会覆盖或自动收起错误提示。
+
+### ⏰ 定时任务
+
+列出 cron 调度器里当前生效的任务（由插件通过 `luo9_task_miso` 注册），每条显示 cron 与下次触发时间，可以手动触发一次或取消。
+下次触发时间按宿主本地时区推演，页面以浏览器本地时间展示；表达式在 9 年内没有匹配时刻时显示「无匹配时间」。
+同名任务注册会覆盖旧条目，任务名就是主键。
+
+### ⚙️ 配置
+
+- 表单：Napcat 连接、日志级别、插件系统、WebUI 四组字段，保存即写回配置文件；
+- 原始 TOML：`<details>` 里直接编辑整份配置，保存前会校验能否反序列化成 `LNConfig`。
+
+有些配置改了要重启才生效，比如 Napcat 的连接地址。
+
+### 🌐 镜像
+
+展示注册表（raw）与插件下载（release）两组镜像的健康状态与延迟，可以手动固定某个镜像，
+「恢复自动选择」回到按延迟挑最快的。raw 与 release 分别探测并缓存；某轮探测失败时保留上次可用列表，
+缓存为空则自动回退默认镜像。插件列表、测试版信息、安装与更新都会并行尝试当前镜像和 GitHub 直连，取最快可用来源。
+
+### 📜 日志
+
+实时查看机器人日志，支持增量加载和自动滚动。
 
 ## API 端点
 
-| 端点 | 方法 | 功能 | 鉴权 |
-|---|---|---|---|
-| `/` | GET | 主页面 | 否 |
-| `/api/status` | GET | 运行状态 | 是 |
-| `/api/plugins` | GET | 插件列表 | 是 |
-| `/api/plugins/upload` | POST | 上传插件 | 是 |
-| `/api/plugins/{name}` | DELETE | 删除插件 | 是 |
-| `/api/plugins/{name}/enable` | POST | 启用插件 | 是 |
-| `/api/plugins/{name}/disable` | POST | 禁用插件 | 是 |
-| `/api/plugins/{name}/reload` | POST | 热重载插件 | 是 |
-| `/api/plugins/{name}/priority` | PUT | 设置优先级 | 是 |
-| `/api/plugins/{name}/block` | PUT | 设置阻断开关 | 是 |
-| `/api/registry` | GET | 插件商店列表 | 是 |
-| `/api/plugins/install/{name}` | POST | 从商店安装 | 是 |
-| `/api/plugins/update-all` | POST | 一键更新已安装插件 | 是 |
-| `/api/logs` | GET | 获取日志 | 是 |
-| `/api/config` | GET/PUT | 获取/更新配置 | 是 |
-| `/api/config/raw` | GET/PUT | 原始 TOML | 是 |
-| `/api/download-progress` | GET | 下载进度 SSE | 是 |
-| `/api/mirrors` | GET | 镜像状态 | 是 |
+静态资源不需要鉴权；`/api/*` 全部走 token 鉴权中间件。
+
+| 端点 | 方法 | 功能 |
+|---|---|---|
+| `/` | GET | 主页面 |
+| `/style.css` | GET | 样式文件 |
+| `/app.js` | GET | 前端脚本 |
+| `/api/status` | GET | 运行状态（运行时间、插件数量、插件目录、WS 连接） |
+| `/api/plugins` | GET | 插件列表（含 priority、block_enabled、active、load_error） |
+| `/api/plugins/stats` | GET | 各插件运行时统计 |
+| `/api/plugins/upload` | POST | 上传插件文件 |
+| `/api/plugins/{name}` | DELETE | 删除插件文件 |
+| `/api/plugins/{name}/enable` | POST | 启用已禁用的插件 |
+| `/api/plugins/{name}/disable` | POST | 禁用插件 |
+| `/api/plugins/{name}/reload` | POST | 热重载插件 |
+| `/api/plugins/{name}/update` | POST | 更新到稳定版或指定测试版（`?version=`） |
+| `/api/plugins/update-all` | POST | 一键更新全部已安装插件 |
+| `/api/plugins/{name}/priority` | PUT | 设置优先级 |
+| `/api/plugins/{name}/block` | PUT | 设置阻断开关 |
+| `/api/plugins/{name}/beta-releases` | GET | 插件的预发布版本列表 |
+| `/api/plugins/install/{name}` | POST | 从注册表安装 |
+| `/api/registry` | GET | 插件商店列表 |
+| `/api/logs` | GET | 增量日志（`?after=N`） |
+| `/api/messages` | GET | 最近收发消息（`?after=N`） |
+| `/api/tasks` | GET | 调度器中的定时任务（含下次触发时间） |
+| `/api/tasks/{name}/trigger` | POST | 立即触发一次定时任务 |
+| `/api/tasks/{name}` | DELETE | 取消定时任务 |
+| `/api/config/path` | GET | 当前配置文件路径 |
+| `/api/config` | GET/PUT | 获取/更新配置 |
+| `/api/config/raw` | GET/PUT | 原始 TOML |
+| `/api/download-progress` | GET | 下载进度 SSE |
+| `/api/mirrors` | GET | 镜像状态 |
+| `/api/mirrors/select` | PUT | 手动指定镜像 |
+| `/api/restart` | POST | 请求进程重启 |
+| `/api/restart-progress` | GET | 重启进度 SSE |
 
 详细 API 文档见 [WebUI API](/api/webui)。
 

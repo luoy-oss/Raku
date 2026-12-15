@@ -23,7 +23,7 @@ cargo build --features quickjs-plugin     # 嵌入 QuickJS
 ## 架构概览
 
 ```
-Napcat ──WebSocket──> Receiver (server :27001)
+Napcat ──WebSocket──> Receiver（监听 ws_client_port，示例 :7000）
                           │
                      handler/core.rs  ← JSON 路由
                      ├── handler/message.rs
@@ -38,7 +38,7 @@ Napcat ──WebSocket──> Receiver (server :27001)
                      ├── topic: luo9_notice
                      ├── topic: luo9_task
                      ├── topic: luo9_task_miso
-                     └── topic: luo9_send ──> plugin/sender.rs ──> Sender (client :23001) ──> Napcat API
+                     └── topic: luo9_send ──> plugin/sender.rs ──> Sender（连接 ws_server_port，示例 :3000） ──> Napcat API
                           │
                      插件 (PluginRuntime trait)
                      ├── NativeRuntime (DLL/SO，独立线程)
@@ -51,9 +51,9 @@ Napcat ──WebSocket──> Receiver (server :27001)
 
 | 层 | 位置 | 职责 |
 |---|---|---|
-| 宿主 (Host) | `rust/` | WebSocket 连接、事件路由、插件生命周期管理 |
-| 核心库 (Core) | `sdk/core/` → `luo9_core.dll` | FFI 消息总线、命令解析，暴露 `extern "C"` 函数 |
-| SDK | `sdk/rust/`, `sdk/cpp/`, `sdk/go/`, `sdk/python/`, `sdk/java/`, `sdk/kotlin/`, `sdk/nodejs/` | 各语言对 Core FFI 的惯用封装 |
+| 宿主 (Host) | `src/` | WebSocket 连接、事件路由、插件生命周期管理 |
+| 核心库 (Core) | 独立仓库 `luo9_core` → `luo9_core.dll` | FFI 消息总线、命令解析，暴露 `extern "C"` 函数 |
+| SDK | 独立仓库（Rust/C++/Python 等，见 README 链接） | 各语言对 Core FFI 的惯用封装 |
 
 ### 关键设计决策
 
@@ -67,7 +67,7 @@ Napcat ──WebSocket──> Receiver (server :27001)
 7. **轻量 cron 调度器**：手写 6 字段解析器（无外部 cron crate），支持 `* ? - , / L W #` 及月/周名称，`OnceLock<UnboundedSender>` + `tokio::select!`（mpsc recv + 1s interval），调度器运行在独立 tokio task 中。
 8. **优先级定向分发 + 消息阻断**：宿主通过 `Bus::publish_to()` 向指定 subscriber 定向推送消息（而非广播），按优先级降序遍历插件，若高优先级插件启用 `block_enabled` 则停止分发。**插件代码零修改**——SDK 内部透明使用预分配的 subscriber_id。
 9. **Sentinel 机制实现热重载**：`unsubscribe()` 将 subscriber 标记为 dead 并唤醒阻塞线程，`wait_pop()` 识别到哨兵 `__luo9_unsubscribed__` 后返回 `Err(BusError::Unsubscribed)`，插件循环自然退出，线程结束，`Arc<Library>` 释放后 `dlclose` 执行。
-10. **存活巡检兜住线程退出**：插件线程可能在宿主不知情时结束（`plugin_main` 返回或 panic 被捕获）。`plugin/watchdog.rs` 每 5 秒用 `PluginRuntime::is_alive()` 对账，把「线程已结束但仍标记为 active」的插件取消订阅并摘出分发列表，避免消息继续堆进无人消费的无界队列、也避免它的 `block_enabled` 继续截断后续插件。不自动重启（崩溃循环比退出更难排查），恢复交给人点「重载」。
+10. **存活巡检兜住线程退出**：插件线程可能在宿主不知情时结束（`plugin_main` 正常返回，或嵌入式运行时的 panic 被 `catch_unwind` 捕获；原生插件 panic 会在 C ABI 边界直接 abort）。`plugin/watchdog.rs` 每 5 秒用 `PluginRuntime::is_alive()` 对账，把「线程已结束但仍标记为 active」的插件取消订阅并摘出分发列表，避免消息继续堆进无人消费的无界队列、也避免它的 `block_enabled` 继续截断后续插件。不自动重启（崩溃循环比退出更难排查），恢复交给人点「重载」。
 
 ### 总线 Topic 一览
 
@@ -125,10 +125,11 @@ Napcat ──WebSocket──> Receiver (server :27001)
 
 1. **加载**：宿主为每个插件预创建 subscriber（各 topic），通过 `luo9_init_subscribers` FFI 传递 ID，插件的 SDK 内部透明使用预分配 ID
 2. **优先级分发**：宿主按 priority 降序遍历插件，使用 `publish_to` 定向推送，若插件启用 `block_enabled` 则停止分发
-3. **禁用**：调用 `unsubscribe_all()` 标记 dead + 唤醒线程 → 插件 `wait_pop` 收到 sentinel `__luo9_unsubscribed__` → 循环退出 → 线程结束 → `Arc<Library>` 释放 → `dlclose`
-4. **热重载**：禁用后重新加载 .dll/.so，创建新 subscriber，spawn 新线程
+3. **禁用**：`PluginLifecycle` 事务内调用 `PluginManager::begin_stop()`：调用 `unsubscribe_all()` 标记 dead + 唤醒线程，立即标记 inactive、摘出句柄并刷新分发列表；随后在管理器锁之外、阻塞线程池中等待线程退出（普通禁用最多 500ms，替换/删除/重载前最多 5s）
+4. **热重载**：`PluginLifecycle::reload()` 在锁内解析路径并摘出句柄，锁外等待退出（超时则取消并保留旧文件），再重新加载 .dll/.so，创建新 subscriber，spawn 新线程
 5. **存活巡检**：`PluginManager::reap_dead_plugins()` 每 5 秒被 watchdog 驱动一次，线程已结束的插件标记 inactive 并重建分发列表；句柄保留，所以「重载」仍能按原路径拉起新实例，WebUI 对该状态显示「⚠ 未运行」
 6. **加载失败是一等状态**：`PluginLoader::load_all()` 返回 `LoadReport`（成功项 + `LoadFailure`），失败原因按类型记录（缺 `plugin_main`、feature 未启用、白名单未列、运行时初始化失败）；`PluginManager` 按插件名保存，重载成功后清除，WebUI 显示「ⓘ 加载失败」并就地写明原因
+7. **换版不阻塞列表**：等待线程退出期间不持有 `GLOBAL_PLUGIN_MANAGER`，WebUI 的 `/api/plugins` 与 `/api/plugins/stats` 仍可正常返回；更新、安装、删除、重载共用独立生命周期事务锁串行，强制停止超时会中止文件替换/删除，旧文件与 `.versions.json` 保持不变
 
 配置通过主配置文件 `[[plugins.plugins]]` 持久化，包含 `name`、`priority`、`block_enabled` 字段。
 
@@ -154,12 +155,14 @@ src/
 │   └── request.rs       # 请求处理 → plugin::dispatch_request()
 ├── event/napcat.rs      # PostType, MetaEvent, Status 类型定义
 ├── message/napcat.rs    # MsgType, Message, Sender, Anonymous, MessageSegment 完整定义
+├── message/history.rs   # 收发消息的内存环形缓冲（最近 200 条，供 WebUI 增量读取）
 ├── notice/napcat.rs     # NoticeType, Notice, FileInfo, HonorType 完整定义
 ├── request/napcat.rs    # RequestType, GroupRequestSubType, Request 定义
 ├── plugin/
 │   ├── mod.rs           # 插件系统入口：initialize(), priority_dispatch_*()
 │   ├── bus.rs           # FFI 总线封装，topic 常量，TopicReceiver（可停止的接收循环）
-│   ├── manager.rs       # PluginManager：生命周期管理、启用/禁用/热重载、摘除已退出插件
+│   ├── manager.rs       # PluginManager：状态管理、启用、禁用阶段一与摘除已退出插件
+│   ├── lifecycle.rs     # PluginLifecycle 事务：串行启停/换版，在管理器锁外有界等待线程退出
 │   ├── handle.rs        # PluginHandle：运行时句柄（Box<dyn PluginRuntime>）
 │   ├── loader.rs        # PluginLoader：扫描 .dll/.so/.py/.jar/.js，返回 LoadReport（成功项 + LoadFailure），插件名口径的唯一来源
 │   ├── runtime.rs       # PluginRuntime trait：start/stop(timeout)/is_alive 抽象
@@ -171,9 +174,10 @@ src/
 │   │   └── quickjs.rs   # QuickjsRuntime：嵌入 QuickJS
 │   ├── dispatch.rs      # 优先级分发：DISPATCH_LIST + publish_to 定向推送 + 阻断
 │   ├── watchdog.rs      # 插件存活巡检：线程退出即取消订阅并摘出分发列表（5s）
+│   ├── version.rs       # 插件版本查询：luo9_version → luo9_version_reply（5s 超时）
 │   ├── data.rs          # PluginData 枚举（Message | MetaEvent | Notice | Request）
 │   ├── sender.rs        # luo9_send 接收器，路由发送请求到 Sender
-│   └── task.rs          # luo9_task_miso 请求接收器 + 6 字段 cron 调度器（支持 ? L W #）+ TaskRegistry
+│   └── task.rs          # luo9_task_miso 请求接收器 + 6 字段 cron 调度器（支持 ? L W #）+ TaskRegistry（快照含下次触发时间）
 ├── webui/
 │   ├── mod.rs           # WebUI 入口：状态、路由表、鉴权中间件、静态资源
 │   ├── mirrors.rs       # 镜像健康检查、镜像选择、镜像 URL 拼装
@@ -183,10 +187,11 @@ src/
 │   ├── config_api.rs    # 配置读写与运行日志查询
 │   ├── system.rs        # 下载进度 SSE 与进程重启
 │   ├── tasks.rs         # 定时任务列表、手动触发与取消
+│   ├── messages.rs      # 最近收发消息的增量读取（/api/messages）
 │   ├── tests.rs         # WebUI 单元测试
 │   ├── index.html       # WebUI 主页面
 │   ├── style.css        # 可爱风格样式（粉彩配色 + 动效）
-│   └── app.js           # 前端逻辑（标签切换/插件管理/日志查看）
+│   └── app.js           # 前端逻辑（标签切换/插件管理/日志查看/消息流水）
 └── utils/logger.rs      # tracing-subscriber 初始化 + 全局日志缓冲区（供 WebUI）
 ```
 
@@ -241,7 +246,8 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 | `/api/plugins/install/{name}` | POST | 从注册表下载安装插件 | 是 |
 | `/api/registry` | GET | 获取可用插件列表（含 tags、sdk_version） | 是 |
 | `/api/logs` | GET | 增量获取日志（`?after=N`） | 是 |
-| `/api/tasks` | GET | 调度器中的定时任务列表 | 是 |
+| `/api/messages` | GET | 最近收到与发出的消息（`?after=N`） | 是 |
+| `/api/tasks` | GET | 调度器中的定时任务列表（含 next_run 下次触发时间） | 是 |
 | `/api/tasks/{name}/trigger` | POST | 立即触发一次定时任务 | 是 |
 | `/api/tasks/{name}` | DELETE | 取消定时任务 | 是 |
 | `/api/config/path` | GET | 当前使用的配置文件路径 | 是 |
@@ -257,12 +263,13 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 ### 插件商店镜像
 
-注册表获取和插件下载支持镜像健康检查 + fallback 机制：
+注册表获取、插件列表、测试版 API 与插件下载都支持镜像健康检查 + 自动最快来源：
 
-- **并行健康检查**：启动时并行测试所有镜像连通性和延迟
-- **缓存可用镜像**：按延迟排序缓存可用镜像列表（5 分钟刷新）
-- **优先使用可用镜像**：下载时直接使用已验证的镜像，无需 fallback
-- **回退策略**：缓存未命中时使用默认镜像列表，仍保留 fallback
+- **分类型健康检查**：raw 镜像探测注册表 JSON，release 镜像探测 GitHub 归档下载，按延迟排序
+- **缓存可用镜像**：每 5 分钟刷新；单轮探测结果为空时保留上次可用列表，缓存为空时自动回退默认镜像列表
+- **自动并行竞争**：注册表、测试版 API、插件列表与下载同时向当前可用镜像和 GitHub 直连发起请求，最先成功且校验通过的来源胜出，不再固定只等 GitHub 直连
+- **回退策略**：缓存已过期仍沿用上次排序并在后台刷新；用户手动选定镜像时优先使用该镜像
+- **错误保留**：WebUI 进度面板保留失败记录直到用户手动关闭，后续成功进度不会自动收起含错误的面板
 - **所有 URL 均使用 HTTPS**
 
 ### 下载进度推送
@@ -277,16 +284,16 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 ## 技术债务
 
-1. **测试覆盖不均**：宿主侧 55 个单元测试，集中在 webui（22 个）、message/napcat（5 个）、connection/sender（5 个）、plugin/loader（5 个，命名与失败原因）、plugin/task（3 个）、plugin/manager（4 个，存活巡检、加载失败记录与未加载插件禁用）、plugin/runtime 与 plugin/bus（3 个）等；handler 仍无测试
+1. **测试覆盖不均**：宿主侧 80 个单元测试，集中在 webui（35 个）、message/history（4 个，摘要与增量游标）、message/napcat（5 个）、connection/sender（4 个）、plugin/loader（6 个，命名、失败原因与文件定位）、plugin/task（7 个，同名覆盖、按名取消、到期匹配、下次触发时间与日期修饰符）、plugin/manager（5 个，存活巡检、加载失败记录、未加载插件禁用与重载路径）、plugin/lifecycle（2 个，等待退出不持有管理器锁、超时结果明确）、plugin/sender（2 个）等；handler 仍无测试
 2. **错误处理不统一**：三种模式并存——`LNErr`/`Box<dyn Error>`/`String`，应统一为 `LNErr`
-3. **无 rustfmt/clippy 配置**：缺乏统一的代码风格约束
+3. **无 rustfmt/clippy 配置文件**：仓库已移除自动 CI 检查工作流（`.github/workflows/ci.yml`），保留 `.github/workflows/build.yml` 与 `.github/workflows/publish.yml` 用于 tag 构建与注册表发布；质量检查需本地手动执行 `cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings`，也还没有 `rustfmt.toml` / `clippy.toml` 去固定细粒度规则
 
 ## FFI 接口约定
 
 插件必须导出 `plugin_main` 函数：
 
 ```c
-extern "C" fn plugin_main()  // 在独立线程中运行，panic 被 catch_unwind 捕获
+extern "C" fn plugin_main()  // 在独立线程中运行；panic 跨 C ABI 边界直接 abort，由 panic hook 记位置
 ```
 
 `luo9_core` 暴露的核心 FFI 函数：
@@ -306,21 +313,21 @@ extern "C" fn plugin_main()  // 在独立线程中运行，panic 被 catch_unwin
 
 ```
 luo9_bot (宿主)
-  └── luo9_sdk (sdk/rust/)  ← 提供 Bus, Bot, Command 等 FFI 封装
-        └── 链接 luo9_core (sdk/core/, cdylib)  ← FFI 实现层（仅依赖 libc）
+  └── luo9_sdk = "0.8.0-beta.4"（crates.io）  ← 提供 Bus、Bot、Command 与 NapCat 封装
+        └── 链接 luo9_core（cdylib，仅依赖 libc）  ← FFI 实现层
 ```
 
 Core 层极简：仅 `libc` 一个依赖。`serde`/`serde_json`/`libloading` 等业务依赖由宿主自行引入。
 
-`luo9_sdk` 通过 local path 依赖：`H:\github\luo9_bot\sdk\rust`（见 Cargo.toml）。
+`luo9_sdk` 从 crates.io 依赖 `0.8.0-beta.4`（见 `Cargo.toml`）；SDK 与示例插件的源码在独立仓库，不在本仓库内。
 
 ## 多语言 SDK
 
-| 语言 | SDK 位置 | 插件样例 | 状态 |
+| 语言 | SDK 仓库 | 插件样例 | 状态 |
 |---|---|---|---|
-| Rust | `sdk/rust/` | `plugin/example/rust/` | 完整（Bus + Command + Payload + Bot + Msg） |
-| C++ | `sdk/cpp/` | `plugin/example/cpp/` | 完整（Bus + Command + Payload + Bot + CommandMatcher） |
-| Python | `sdk/python/` | `plugin/example/python/` | 完整（Bus + Command + Payload + Bot） |
+| Rust | `luo9-bot/luo9_sdk_rust` | `luo9-bot/plugin-rust-example` | 完整（Bus + Command + Payload + Bot + Msg） |
+| C++ | `luo9-bot/luo9_sdk_cpp` | `luo9-bot/plugin-cpp-example` | 完成（Bus + Command + Payload + Bot + CommandMatcher） |
+| Python | `luo9-bot/luo9_sdk_python` | `luo9-bot/plugin-python-example` | 开发中（Bus + Command + Payload + Bot） |
 
 所有 SDK 封装同一份 `luo9_core.dll` / `libluo9_core.so` 的 FFI 接口。插件样例均实现 `/echo`、`/task start`、`/task end` 指令。
 

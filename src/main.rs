@@ -24,7 +24,6 @@ async fn main() -> Result<()> {
         // 启动 WebUI（不依赖 WebSocket 连接）
         let webui_cfg = ctx.config.webui.clone();
         let plugin_dir = ctx.config.plugins.plugin_dir.clone();
-        let ws_connected = ctx.tx.is_some();
 
         let webui_task = if webui_cfg.enabled {
             Some(tokio::spawn(async move {
@@ -33,7 +32,6 @@ async fn main() -> Result<()> {
                     webui_cfg.port,
                     plugin_dir,
                     webui_cfg.token,
-                    ws_connected,
                 )
                 .await;
             }))

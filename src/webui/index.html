@@ -59,6 +59,7 @@
   <!-- Tabs -->
   <div class="tabs">
     <button class="tab active" data-tab="installed">🧩 已安装</button>
+    <button class="tab" data-tab="messages">💬 消息</button>
     <button class="tab" data-tab="store">🏪 插件商店</button>
     <button class="tab" data-tab="tasks">⏰ 定时任务</button>
     <button class="tab" data-tab="config">⚙️ 配置</button>
@@ -83,6 +84,35 @@
         <div class="icon">📂</div>
         <div>拖拽 .dll / .so / .py / .jar / .js 文件到这里，或点击选择</div>
         <input type="file" id="upload-input" accept=".dll,.so,.py,.jar,.js" multiple hidden>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tab: 消息 -->
+  <div class="tab-content" id="tab-messages">
+    <div class="section">
+      <div class="section-title">
+        💬 最近消息
+        <span class="stat-badge" title="宿主保留的最近收发条数">共 <span id="messages-count">0</span> 条</span>
+      </div>
+      <p class="mirror-desc">显示最近 200 条收到与发出的消息，只保存在内存里，重启后清空。</p>
+      <div class="msg-controls">
+        <label class="checkbox-label">
+          <input type="checkbox" id="msg-auto-refresh" checked>
+          自动刷新
+        </label>
+        <select id="msg-direction" class="log-filter">
+          <option value="">全部方向</option>
+          <option value="in">仅收到</option>
+          <option value="out">仅发出</option>
+        </select>
+        <input type="text" id="msg-keyword" class="log-filter" placeholder="搜索 QQ 号 / 昵称 / 文本">
+        <button class="btn btn-sm" onclick="refreshMessages(true)">🔄 刷新</button>
+      </div>
+      <div class="msg-list" id="msg-list"></div>
+      <div class="empty" id="messages-empty" style="display:none;">
+        <div class="icon">💬</div>
+        <div>还没有收发消息</div>
       </div>
     </div>
   </div>
@@ -221,6 +251,10 @@
         <!-- WebUI 配置 -->
         <div class="config-group">
           <h3>🌐 WebUI</h3>
+          <label class="checkbox-label">
+            <input type="checkbox" id="cfg-webui-enabled">
+            启用 WebUI
+          </label>
           <label>绑定主机
             <input type="text" id="cfg-webui-host" placeholder="0.0.0.0">
           </label>

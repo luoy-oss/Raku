@@ -14,7 +14,7 @@ pub trait PluginRuntime: Send {
     /// 检查插件是否仍在运行
     fn is_alive(&self) -> bool;
 
-    /// 请求插件线程退出并等待。
+    /// 等待插件线程结束（调用方需先通过 `subscriber_ids` 取消订阅来请求退出）。
     ///
     /// timeout 为 None 时一直等到线程结束（删除/替换插件文件前的强制等待），
     /// 为 Some 时最多等这么久。返回线程是否已结束：false 表示已超时，

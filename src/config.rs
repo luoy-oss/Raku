@@ -222,18 +222,4 @@ impl LNConfig {
             self.plugins.plugins.push(entry);
         }
     }
-
-    pub fn receiver_url(&self) -> String {
-        format!(
-            "ws://{}:{}",
-            self.napcat.ws_client_host, self.napcat.ws_client_port
-        )
-    }
-
-    pub fn sender_url(&self) -> String {
-        format!(
-            "ws://{}:{}",
-            self.napcat.ws_server_host, self.napcat.ws_server_port
-        )
-    }
 }

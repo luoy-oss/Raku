@@ -143,6 +143,7 @@ fn publish_sent_echo(api: &str, params: &Value, response: &Value) {
     } else {
         "string"
     };
+    crate::message::history::record_outbound(params, message_id);
     let payload = json!({"Sent": {
         "group_id": params.get("group_id"), "user_id": params.get("user_id").cloned().unwrap_or(json!(0)),
         "message_id": u64::try_from(message_id).unwrap_or(0), "signed_message_id": message_id,

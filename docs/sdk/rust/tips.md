@@ -16,7 +16,7 @@
 
 ### 编译报错找不到 luo9_sdk
 
-- 确认 `Cargo.toml` 里写了 `luo9_sdk = "0.7.1"`
+- 确认 `Cargo.toml` 里写了 `luo9_sdk = "0.8.0-beta.4"`
 - 跑一下 `cargo update`
 
 ## 最佳实践
