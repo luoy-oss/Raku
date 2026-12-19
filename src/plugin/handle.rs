@@ -40,6 +40,11 @@ impl PluginHandle {
         self.runtime.is_alive()
     }
 
+    /// 请求插件退出：返回 true 表示调用了插件的退出回调，false 表示插件未注册回调
+    pub fn request_exit(&mut self) -> bool {
+        self.runtime.request_exit()
+    }
+
     /// 等待插件退出：timeout 为 None 时一直等到线程结束，否则最多等这么久
     pub fn wait_exit(&mut self, timeout: Option<std::time::Duration>) -> bool {
         self.runtime.stop(timeout).unwrap_or(false)

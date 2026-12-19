@@ -74,18 +74,12 @@ impl PluginLifecycle {
         };
 
         if let Some(handle) = handle {
-            let exited = wait_exit(name, handle, REPLACE_STOP_TIMEOUT).await?;
-            if !exited {
-                warn!(
-                    "插件 {} 线程未在 {}ms 内退出，热重载已取消",
-                    name,
-                    REPLACE_STOP_TIMEOUT.as_millis()
-                );
-                return Err(format!(
-                    "插件 {name} 线程未在 {}ms 内退出，热重载已取消；旧文件保持不变",
-                    REPLACE_STOP_TIMEOUT.as_millis()
-                ));
+            let report = stop_detached(name, handle, REPLACE_STOP_TIMEOUT).await?;
+            if !report.exited {
+                warn!("插件 {} 停止失败: {}", name, report.message);
+                return Err(format!("{}；热重载已取消，旧文件保持不变", report.message));
             }
+            info!("{}", report.message);
         }
 
         let mut manager = GLOBAL_PLUGIN_MANAGER.lock().await;
@@ -116,28 +110,75 @@ async fn stop_in_manager(
             exited: true,
         }),
         StopStart::Waiting(handle) => {
-            let exited = wait_exit(name, handle, timeout).await?;
-            if exited {
-                info!("插件 {} 已禁用，线程已退出", name);
-                Ok(StopReport {
-                    message: format!("插件 {name} 已禁用"),
-                    exited: true,
-                })
+            let report = stop_detached(name, handle, timeout).await?;
+            if report.exited {
+                info!("{}", report.message);
             } else {
-                warn!(
-                    "插件 {} 线程未在 {}ms 内退出，已标记为 inactive，线程将在后台收尾",
-                    name,
-                    timeout.as_millis()
-                );
-                Ok(StopReport {
-                    message: format!(
-                        "插件 {name} 线程未在 {}ms 内退出，已标记为 inactive，线程将在后台收尾",
-                        timeout.as_millis()
-                    ),
-                    exited: false,
-                })
+                warn!("{}", report.message);
             }
+            Ok(report)
         }
+    }
+}
+
+/// 对已经摘出的句柄执行停止：先调用可选的退出回调，再按约定等待线程结束。
+///
+/// 没有导出 / 注册退出回调的插件视为无需处理退出，直接返回 `exited = true`，
+/// 不再等待它的线程，避免每次卸载都卡到超时。有回调时调用回调并等待插件线程退出；
+/// 退出回调本身也要受超时保护，不能让一个卡死的回调长期占住请求。
+async fn stop_detached(
+    name: &str,
+    mut handle: PluginHandle,
+    timeout: Duration,
+) -> Result<StopReport, String> {
+    if !handle.is_alive() {
+        return Ok(StopReport {
+            message: format!("插件 {name} 线程已结束"),
+            exited: true,
+        });
+    }
+
+    let request = tokio::task::spawn_blocking(move || {
+        let invoked = handle.request_exit();
+        (handle, invoked)
+    });
+    let (handle, invoked) = match tokio::time::timeout(timeout, request).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(error)) => {
+            return Err(format!("等待插件 {name} 退出回调失败: {error}"));
+        }
+        Err(_) => {
+            return Ok(StopReport {
+                message: format!(
+                    "插件 {name} 退出回调未在 {}ms 内返回，已标记为 inactive，线程将在后台收尾",
+                    timeout.as_millis()
+                ),
+                exited: false,
+            });
+        }
+    };
+
+    if !invoked {
+        return Ok(StopReport {
+            message: format!("插件 {name} 未注册退出回调，无需处理退出"),
+            exited: true,
+        });
+    }
+
+    let exited = wait_exit(name, handle, timeout).await?;
+    if exited {
+        Ok(StopReport {
+            message: format!("插件 {name} 已禁用"),
+            exited: true,
+        })
+    } else {
+        Ok(StopReport {
+            message: format!(
+                "插件 {name} 线程未在 {}ms 内退出，已标记为 inactive，线程将在后台收尾",
+                timeout.as_millis()
+            ),
+            exited: false,
+        })
     }
 }
 
@@ -161,9 +202,10 @@ mod tests {
     use std::collections::HashMap;
     use std::path::PathBuf;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
 
-    /// 可控阻塞的测试运行时：stop 时先通知测试线程，再等测试放行。
+    /// 可控阻塞的测试运行时：退出回调通知测试线程，stop 等待测试放行。
     struct BlockingRuntime {
         started: Option<mpsc::Sender<()>>,
         release: mpsc::Receiver<()>,
@@ -179,12 +221,70 @@ mod tests {
             true
         }
 
-        fn stop(&mut self, _timeout: Option<Duration>) -> Result<bool, String> {
+        fn request_exit(&mut self) -> bool {
             if let Some(started) = self.started.take() {
                 let _ = started.send(());
             }
+            true
+        }
+
+        fn stop(&mut self, _timeout: Option<Duration>) -> Result<bool, String> {
             let released = self.release.recv_timeout(Duration::from_secs(3)).is_ok();
             Ok(released)
+        }
+
+        fn subscriber_ids(&self) -> &HashMap<String, usize> {
+            &self.subscriber_ids
+        }
+    }
+
+    /// 退出回调卡住的测试运行时：宿主对回调本身也要有超时保护。
+    struct BlockedCallbackRuntime {
+        release: mpsc::Receiver<()>,
+        subscriber_ids: HashMap<String, usize>,
+    }
+
+    impl PluginRuntime for BlockedCallbackRuntime {
+        fn start(&mut self, _subscriber_ids: HashMap<String, usize>) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn is_alive(&self) -> bool {
+            true
+        }
+
+        fn request_exit(&mut self) -> bool {
+            let _ = self.release.recv_timeout(Duration::from_secs(3));
+            true
+        }
+
+        fn stop(&mut self, _timeout: Option<Duration>) -> Result<bool, String> {
+            Ok(true)
+        }
+
+        fn subscriber_ids(&self) -> &HashMap<String, usize> {
+            &self.subscriber_ids
+        }
+    }
+
+    /// 没有退出回调的测试运行时：宿主不应再调用 stop 等待线程。
+    struct NoCallbackRuntime {
+        stop_called: Arc<AtomicBool>,
+        subscriber_ids: HashMap<String, usize>,
+    }
+
+    impl PluginRuntime for NoCallbackRuntime {
+        fn start(&mut self, _subscriber_ids: HashMap<String, usize>) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn is_alive(&self) -> bool {
+            true
+        }
+
+        fn stop(&mut self, _timeout: Option<Duration>) -> Result<bool, String> {
+            self.stop_called.store(true, Ordering::SeqCst);
+            Ok(false)
         }
 
         fn subscriber_ids(&self) -> &HashMap<String, usize> {
@@ -238,7 +338,7 @@ mod tests {
                 async move { stop_in_manager(&manager, "alpha", Duration::from_secs(2)).await }
             });
 
-            // 等测试运行时真正进入 stop，确认此时等待已经发生。
+            // 等退出回调真正触发，确认调用方已经进入停止流程。
             tokio::task::spawn_blocking(move || started_rx.recv_timeout(Duration::from_secs(2)))
                 .await
                 .expect("等待开始信号的任务不应 panic")
@@ -310,6 +410,120 @@ mod tests {
                 outcome.message.contains("未在 50ms 内退出"),
                 "{}",
                 outcome.message
+            );
+        });
+    }
+
+    /// 退出回调卡住时，停止流程返回明确的超时结果，而不是无限等待。
+    #[test]
+    fn blocked_exit_callback_is_reported_as_timeout() {
+        let _dispatch_guard = DISPATCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("创建测试运行时");
+        runtime.block_on(async {
+            let (release_tx, release_rx) = mpsc::channel();
+            let manager = Arc::new(Mutex::new(PluginManager::new()));
+            {
+                let mut guard = manager.lock().await;
+                guard.register_plugin(PluginInfo {
+                    id: 0,
+                    name: "alpha".to_string(),
+                    version: String::new(),
+                    enabled: true,
+                    path: Some("alpha.dll".to_string()),
+                    priority: 0,
+                    block_enabled: false,
+                    active: true,
+                    stats: PluginStats::default(),
+                });
+                guard.register_handle(PluginHandle {
+                    name: "alpha".to_string(),
+                    runtime: Box::new(BlockedCallbackRuntime {
+                        release: release_rx,
+                        subscriber_ids: HashMap::new(),
+                    }),
+                    priority: 0,
+                    block_enabled: false,
+                    active: true,
+                    path: PathBuf::from("alpha.dll"),
+                });
+            }
+
+            let outcome = stop_in_manager(&manager, "alpha", Duration::from_millis(50))
+                .await
+                .expect("回调超时不是内部错误，应返回明确结果");
+            assert!(!outcome.exited);
+            assert!(
+                outcome.message.contains("退出回调未在 50ms 内返回"),
+                "{}",
+                outcome.message
+            );
+            release_tx.send(()).expect("放行退出回调");
+        });
+    }
+
+    /// 没有退出回调的插件不做退出处理：不等待、不调用 stop，立即返回成功。
+    #[test]
+    fn stop_without_exit_callback_does_not_wait_or_fail() {
+        use std::time::Instant;
+
+        let _dispatch_guard = DISPATCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("创建测试运行时");
+        runtime.block_on(async {
+            let stop_called = Arc::new(AtomicBool::new(false));
+            let manager = Arc::new(Mutex::new(PluginManager::new()));
+            {
+                let mut guard = manager.lock().await;
+                guard.register_plugin(PluginInfo {
+                    id: 0,
+                    name: "alpha".to_string(),
+                    version: String::new(),
+                    enabled: true,
+                    path: Some("alpha.dll".to_string()),
+                    priority: 0,
+                    block_enabled: false,
+                    active: true,
+                    stats: PluginStats::default(),
+                });
+                guard.register_handle(PluginHandle {
+                    name: "alpha".to_string(),
+                    runtime: Box::new(NoCallbackRuntime {
+                        stop_called: Arc::clone(&stop_called),
+                        subscriber_ids: HashMap::new(),
+                    }),
+                    priority: 0,
+                    block_enabled: false,
+                    active: true,
+                    path: PathBuf::from("alpha.dll"),
+                });
+            }
+
+            let started = Instant::now();
+            let outcome = stop_in_manager(&manager, "alpha", Duration::from_secs(2))
+                .await
+                .expect("没有退出回调不应报错");
+            assert!(outcome.exited);
+            assert!(
+                outcome.message.contains("未注册退出回调"),
+                "{}",
+                outcome.message
+            );
+            assert!(
+                !stop_called.load(Ordering::SeqCst),
+                "没有回调时不应等待 stop"
+            );
+            assert!(
+                started.elapsed() < Duration::from_millis(500),
+                "没有回调时不应卡到删除/重载超时"
             );
         });
     }
