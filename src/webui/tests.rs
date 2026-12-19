@@ -373,6 +373,56 @@ async fn spawn_http_server(
     (format!("http://{addr}"), handle)
 }
 
+/// 分块慢速响应：每个块之间 sleep，总耗时远大于单次读取超时，但持续有数据。
+async fn spawn_trickle_http_server(
+    chunks: usize,
+    delay_ms: u64,
+) -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0u8; 2048];
+        let _ = socket.read(&mut request).await;
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {chunks}\r\nConnection: close\r\n\r\n"
+        );
+        let _ = socket.write_all(head.as_bytes()).await;
+        for _ in 0..chunks {
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            if socket.write_all(b"x").await.is_err() {
+                return;
+            }
+            let _ = socket.flush().await;
+        }
+        let _ = socket.shutdown().await;
+    });
+    (format!("http://{addr}"), handle)
+}
+
+/// 连续有数据的大文件不能被总超时掐断；旧的整个请求 timeout 会在这里超时。
+#[tokio::test]
+async fn download_client_keeps_reading_slow_stream_past_connect_timeout() {
+    let (base, handle) = spawn_trickle_http_server(8, 60).await;
+    let client = build_download_client(
+        std::time::Duration::from_millis(200),
+        std::time::Duration::from_millis(200),
+    )
+    .unwrap();
+    let body = client
+        .get(format!("{base}/slow.bin"))
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(body.len(), 8);
+    handle.await.unwrap();
+}
+
 #[tokio::test]
 async fn fetch_validated_with_fallback_returns_fastest_source() {
     let (slow, slow_handle) = spawn_http_server("slow", 500).await;

@@ -528,6 +528,22 @@ async fn download_source(
     Ok((bytes, url.to_string()))
 }
 
+/// 构建下载客户端。
+///
+/// 不能用 `.timeout()`：它限制的是整个请求（含响应体）的总时长，十几 MB 的插件
+/// 在慢镜像上会被提前掐断，表现为每个来源都“下载中断”。这里只限制建连和单次
+/// 读取：只要来源持续有数据就能下载完，真正卡住的来源仍会被读取超时淘汰。
+pub(crate) fn build_download_client(
+    connect_timeout: std::time::Duration,
+    read_timeout: std::time::Duration,
+) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .connect_timeout(connect_timeout)
+        .read_timeout(read_timeout)
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))
+}
+
 /// 并行向当前可用来源发起下载，取最先完成且校验通过的结果。
 ///
 /// 每次同时尝试 `MIRROR_RACE_BATCH_SIZE` 个来源（镜像在前、直连兜底），
@@ -542,10 +558,10 @@ pub(crate) async fn download_with_fallback(
     if urls.is_empty() {
         return Err("没有可用的下载来源".to_string());
     }
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(HTTP_TIMEOUT_SECS * 2))
-        .build()
-        .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))?;
+    let client = build_download_client(
+        std::time::Duration::from_secs(HTTP_TIMEOUT_SECS),
+        std::time::Duration::from_secs(HTTP_TIMEOUT_SECS + 5),
+    )?;
 
     let mut last_err = String::new();
     for batch in urls.chunks(MIRROR_RACE_BATCH_SIZE) {
