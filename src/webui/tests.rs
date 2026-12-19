@@ -8,11 +8,15 @@ use super::update::*;
 use super::*;
 use std::collections::HashSet;
 
-// ── build_mirrored_urls ──────────────────────────────────────
+// ── MirrorPlan ──────────────────────────────────────────────
+
+fn auto_plan(mirrors: &[&str]) -> MirrorPlan {
+    MirrorPlan::Auto(mirrors.iter().map(|mirror| (*mirror).to_string()).collect())
+}
 
 #[test]
-fn test_build_mirrored_urls_registry() {
-    let urls = build_mirrored_urls(REGISTRY_URL, GITHUB_RAW_MIRRORS);
+fn test_auto_mirror_plan_registry() {
+    let urls = auto_plan(GITHUB_RAW_MIRRORS).request_urls(REGISTRY_URL);
     // 镜像优先（每个镜像 = 前缀 + 完整原始地址），原始直连在最后兜底
     assert_eq!(urls.len(), 1 + GITHUB_RAW_MIRRORS.len());
     for (mirror, url) in GITHUB_RAW_MIRRORS
@@ -29,9 +33,9 @@ fn test_build_mirrored_urls_registry() {
 }
 
 #[test]
-fn test_build_mirrored_urls_release() {
+fn test_auto_mirror_plan_release() {
     let primary = "https://github.com/luo9-bot/plugin/releases/download/v1.0/plugin.dll";
-    let urls = build_mirrored_urls(primary, GITHUB_RELEASE_MIRRORS);
+    let urls = auto_plan(GITHUB_RELEASE_MIRRORS).request_urls(primary);
     assert_eq!(urls.len(), 1 + GITHUB_RELEASE_MIRRORS.len());
     for (mirror, url) in GITHUB_RELEASE_MIRRORS
         .iter()
@@ -44,10 +48,17 @@ fn test_build_mirrored_urls_release() {
 }
 
 #[test]
-fn test_build_mirrored_urls_empty_mirrors() {
-    let urls = build_mirrored_urls("https://example.com/file.json", &[]);
-    assert_eq!(urls.len(), 1);
-    assert_eq!(urls[0], "https://example.com/file.json");
+fn test_auto_mirror_plan_without_mirrors_uses_direct() {
+    let urls = MirrorPlan::Auto(Vec::new()).request_urls("https://example.com/file.json");
+    assert_eq!(urls, vec!["https://example.com/file.json"]);
+}
+
+#[test]
+fn test_manual_mirror_plan_never_falls_back_to_direct() {
+    let primary = "https://github.com/luo9-bot/plugin/releases/download/v1.0/plugin.dll";
+    let urls = MirrorPlan::Manual("https://ghproxy.example/".to_string()).request_urls(primary);
+    assert_eq!(urls, vec![format!("https://ghproxy.example/{primary}")]);
+    assert!(!urls.iter().any(|url| url == primary));
 }
 
 // ── detect_platform ──────────────────────────────────────────
@@ -259,10 +270,10 @@ async fn available_mirrors_fall_back_when_cache_is_empty() {
     })));
     let selected = Arc::new(RwLock::new(None));
 
-    let raw = get_available_mirrors(&cache, &selected, "raw").await;
-    let release = get_available_mirrors(&cache, &selected, "release").await;
-    assert_eq!(raw.len(), GITHUB_RAW_MIRRORS.len());
-    assert_eq!(release.len(), GITHUB_RELEASE_MIRRORS.len());
+    let raw = resolve_mirror_plan(&cache, &selected, MirrorKind::Raw).await;
+    let release = resolve_mirror_plan(&cache, &selected, MirrorKind::Release).await;
+    assert_eq!(raw, auto_plan(GITHUB_RAW_MIRRORS));
+    assert_eq!(release, auto_plan(GITHUB_RELEASE_MIRRORS));
 }
 
 #[tokio::test]
@@ -285,8 +296,35 @@ async fn available_mirrors_prefers_cached_latency_order() {
     })));
     let selected = Arc::new(RwLock::new(None));
 
-    let raw = get_available_mirrors(&cache, &selected, "raw").await;
-    assert_eq!(raw, vec!["https://fast/", "https://slow/"]);
+    let raw = resolve_mirror_plan(&cache, &selected, MirrorKind::Raw).await;
+    assert_eq!(
+        raw,
+        MirrorPlan::Auto(vec![
+            "https://fast/".to_string(),
+            "https://slow/".to_string()
+        ])
+    );
+}
+
+#[tokio::test]
+async fn manual_mirror_plan_overrides_cache_and_only_uses_selected_mirror() {
+    let cache = Arc::new(RwLock::new(Some(MirrorCache {
+        raw_mirrors: vec![MirrorStatus {
+            url: "https://fast/".to_string(),
+            latency_ms: 10,
+            available: true,
+        }],
+        release_mirrors: Vec::new(),
+        last_check: std::time::Instant::now(),
+    })));
+    let selected = Arc::new(RwLock::new(Some("https://manual/".to_string())));
+
+    let plan = resolve_mirror_plan(&cache, &selected, MirrorKind::Raw).await;
+    assert_eq!(plan, MirrorPlan::Manual("https://manual/".to_string()));
+    assert_eq!(
+        plan.request_urls(REGISTRY_URL),
+        vec![format!("https://manual/{REGISTRY_URL}")]
+    );
 }
 
 #[test]
@@ -336,10 +374,13 @@ async fn spawn_http_server(
 }
 
 #[tokio::test]
-async fn fetch_with_fallback_returns_fastest_source() {
+async fn fetch_validated_with_fallback_returns_fastest_source() {
     let (slow, slow_handle) = spawn_http_server("slow", 500).await;
     let (fast, fast_handle) = spawn_http_server("fast", 0).await;
-    let result = fetch_with_fallback(&[slow, fast]).await.unwrap();
+    let urls = [slow, fast];
+    let result = fetch_validated_with_fallback(&urls, "测试", |body| Ok(body.to_string()))
+        .await
+        .unwrap();
     assert_eq!(result, "fast");
     slow_handle.abort();
     fast_handle.await.unwrap();
@@ -360,66 +401,139 @@ async fn download_with_fallback_races_sources_and_uses_fastest() {
 }
 
 #[tokio::test]
+async fn download_with_fallback_reports_progress_for_each_source() {
+    let (slow, slow_handle) = spawn_http_server("slow", 300).await;
+    let (fast, fast_handle) = spawn_http_server("fast", 0).await;
+    let (tx, mut rx) = broadcast::channel(64);
+    let (bytes, used) = download_with_fallback(&[slow.clone(), fast.clone()], &tx, "test")
+        .await
+        .unwrap();
+    assert_eq!(bytes, b"fast");
+    assert_eq!(used, fast);
+
+    let mut events = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        events.push(event);
+    }
+    assert!(
+        events
+            .iter()
+            .any(|event| event.source.as_deref() == Some(slow.as_str())),
+        "慢来源也必须上报独立进度"
+    );
+    assert!(events.iter().any(|event| {
+        event.source.as_deref() == Some(fast.as_str()) && event.status == ProgressStatus::Success
+    }));
+    assert!(events.iter().any(|event| {
+        event.source.is_none()
+            && event.status == ProgressStatus::Downloading
+            && event.message.contains("下载完成")
+    }));
+
+    slow_handle.abort();
+    fast_handle.await.unwrap();
+}
+
+#[test]
+fn download_progress_serializes_typed_status_and_source() {
+    let event = DownloadProgress::source(
+        "demo",
+        "https://mirror.example/",
+        ProgressStatus::Downloading,
+        "已下载 1.0 / 2.0 KB",
+        Some(0.5),
+    );
+    let value = serde_json::to_value(&event).unwrap();
+    assert_eq!(value["status"], "downloading");
+    assert_eq!(value["source"], "https://mirror.example/");
+    assert_eq!(value["plugin_name"], "demo");
+}
+
+#[tokio::test]
 async fn fetch_beta_releases_uses_mirrored_api_and_caches() {
     let body = r#"[{"tag_name":"v1.2.3-beta.1","name":"beta","prerelease":true,"draft":false,"published_at":"2026-01-01T00:00:00Z","assets":[{"name":"demo.dll","browser_download_url":"https://example.invalid/demo.dll","size":1}]}]"#;
     let (base, handle) = spawn_http_server(body, 0).await;
     let cache = Arc::new(RwLock::new(HashMap::new()));
-    let mirrors = vec![format!("{base}/")];
-    let releases = fetch_beta_releases(&cache, &mirrors, "luo9-bot/demo")
+    let mirror_plan = MirrorPlan::Auto(vec![format!("{base}/")]);
+    let releases = fetch_beta_releases(&cache, &mirror_plan, "luo9-bot/demo")
         .await
         .unwrap();
     assert_eq!(releases.len(), 1);
     assert_eq!(releases[0].tag_name, "v1.2.3-beta.1");
 
     // 第二次命中缓存，不再向任何来源发请求
-    let cached = fetch_beta_releases(&cache, &mirrors, "luo9-bot/demo")
+    let cached = fetch_beta_releases(&cache, &mirror_plan, "luo9-bot/demo")
         .await
         .unwrap();
     assert_eq!(cached.len(), 1);
     handle.await.unwrap();
 }
 
-// ── fetch_with_fallback 集成测试 ─────────────────────────────
+// ── 来源正文校验与来源竞争测试 ───────────────────────────────
 
 #[tokio::test]
-async fn test_fetch_with_fallback_all_fail() {
+async fn fetch_validated_with_fallback_skips_invalid_body() {
+    // 坏正文来源立刻返回，合法来源稍慢；必须跳过坏正文，等合法来源胜出
+    let (bad, bad_handle) = spawn_http_server("<html>错误页</html>", 0).await;
+    let (good, good_handle) = spawn_http_server(r#"{"plugins":{}}"#, 150).await;
+    let urls = [bad, good];
+    let registry = fetch_validated_with_fallback(&urls, "注册表", parse_registry)
+        .await
+        .unwrap();
+    assert!(registry.plugins.is_empty());
+    bad_handle.abort();
+    good_handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn fetch_validated_with_fallback_rejects_all_invalid_bodies() {
+    let (empty, empty_handle) = spawn_http_server("", 0).await;
+    let (html, html_handle) = spawn_http_server("<html>429 Too Many Requests</html>", 0).await;
+    let urls = [empty, html];
+    let result = fetch_validated_with_fallback(&urls, "注册表", parse_registry).await;
+    assert!(result.is_err(), "所有来源正文都无效时应返回错误");
+    empty_handle.await.unwrap();
+    html_handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn fetch_validated_with_fallback_all_fail() {
     let urls = vec![
-        "https://this-domain-does-not-exist-12345.com/fail".to_string(),
-        "https://this-also-does-not-exist-12345.com/fail".to_string(),
+        "http://127.0.0.1:1/fail".to_string(),
+        "http://127.0.0.1:2/fail".to_string(),
     ];
-    let result = fetch_with_fallback(&urls).await;
+    let result = fetch_validated_with_fallback(&urls, "测试", |body| Ok(body.to_string())).await;
     assert!(result.is_err(), "所有 URL 都失败时应返回错误");
 }
 
 #[tokio::test]
-async fn test_fetch_with_fallback_success() {
-    // 使用 httpbin 的稳定公共端点
-    let urls = vec!["https://httpbin.org/get".to_string()];
-    let result = fetch_with_fallback(&urls).await;
-    assert!(result.is_ok(), "正常 URL 应成功: {:?}", result.err());
-    let body = result.unwrap();
-    assert!(body.contains("url"), "响应应包含 url 字段");
+async fn fetch_validated_with_fallback_empty_urls() {
+    let urls: Vec<String> = vec![];
+    let result =
+        fetch_validated_with_fallback::<String, _>(&urls, "测试", |body| Ok(body.to_string()))
+            .await;
+    assert!(result.is_err(), "空 URL 列表应返回错误");
 }
 
-#[tokio::test]
-async fn test_fetch_with_fallback_first_fails_second_succeeds() {
-    let urls = vec![
-        "https://this-domain-does-not-exist-12345.com/fail".to_string(),
-        "https://httpbin.org/get".to_string(),
-    ];
-    let result = fetch_with_fallback(&urls).await;
+#[test]
+fn parse_registry_rejects_empty_html_and_unrelated_json() {
+    assert!(parse_registry(r#"{"plugins":{}}"#).is_ok());
+    assert!(parse_registry("").is_err());
+    assert!(parse_registry("<html>429</html>").is_err());
     assert!(
-        result.is_ok(),
-        "第一个失败后应 fallback 到第二个: {:?}",
-        result.err()
+        parse_registry("{}").is_err(),
+        "缺少 plugins 字段的 JSON 不是注册表"
     );
 }
 
-#[tokio::test]
-async fn test_fetch_with_fallback_empty_urls() {
-    let urls: Vec<String> = vec![];
-    let result = fetch_with_fallback(&urls).await;
-    assert!(result.is_err(), "空 URL 列表应返回错误");
+#[test]
+fn mirror_probe_validates_response_body() {
+    assert!(mirror_serves_registry(br#"{"plugins":{}}"#));
+    assert!(!mirror_serves_registry(b""));
+    assert!(!mirror_serves_registry(b"<html>429</html>"));
+    assert!(!mirror_serves_registry(b"\xff\xfe"));
+    assert!(mirror_serves_archive(b"PK\x03\x04"));
+    assert!(!mirror_serves_archive(b"<html>error</html>"));
 }
 
 // ── 配置补丁合并 ──────────────────────────────────────────────

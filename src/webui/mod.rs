@@ -32,7 +32,7 @@ pub(crate) use std::fs;
 pub(crate) use std::path::PathBuf;
 pub(crate) use std::sync::Arc;
 pub(crate) use tokio::sync::{RwLock, broadcast};
-pub(crate) use tracing::{info, warn};
+pub(crate) use tracing::{debug, info, warn};
 
 pub(crate) use crate::utils::logger;
 pub(crate) use tower_http::cors::CorsLayer;
@@ -115,13 +115,57 @@ pub struct BetaCacheEntry {
     etag: Option<String>,
 }
 
-/// 下载进度事件
+/// 下载进度状态
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProgressStatus {
+    Downloading,
+    Success,
+    Error,
+    Restarting,
+}
+
+/// 下载进度事件。`source` 为 `Some` 时表示某个并行来源的进度，`None` 表示插件操作整体。
 #[derive(Debug, Clone, Serialize)]
 pub struct DownloadProgress {
     pub plugin_name: String,
-    pub status: String, // "downloading", "success", "error"
+    pub status: ProgressStatus,
     pub message: String,
     pub progress: Option<f32>, // 0.0 - 1.0，None 表示不确定
+    pub source: Option<String>,
+}
+
+impl DownloadProgress {
+    pub(crate) fn operation(
+        plugin_name: &str,
+        status: ProgressStatus,
+        message: impl Into<String>,
+        progress: Option<f32>,
+    ) -> Self {
+        Self {
+            plugin_name: plugin_name.to_string(),
+            status,
+            message: message.into(),
+            progress,
+            source: None,
+        }
+    }
+
+    pub(crate) fn source(
+        plugin_name: &str,
+        source: &str,
+        status: ProgressStatus,
+        message: impl Into<String>,
+        progress: Option<f32>,
+    ) -> Self {
+        Self {
+            plugin_name: plugin_name.to_string(),
+            status,
+            message: message.into(),
+            progress,
+            source: Some(source.to_string()),
+        }
+    }
 }
 
 /// 镜像健康状态
@@ -318,14 +362,14 @@ pub async fn start(host: &str, port: u16, plugin_dir: String, config_token: Stri
         info!("开始预加载插件测试版信息...");
 
         // 获取注册表
-        let available_mirrors = get_available_mirrors(
+        let mirror_plan = resolve_mirror_plan(
             &mirror_cache_for_preload,
             &user_selected_mirror_for_preload,
-            "raw",
+            MirrorKind::Raw,
         )
         .await;
 
-        match fetch_registry_with_mirrors(&available_mirrors).await {
+        match fetch_registry_with_mirrors(&mirror_plan).await {
             Ok(registry) => {
                 let total = registry.plugins.len();
                 let mut success = 0;
@@ -339,12 +383,8 @@ pub async fn start(host: &str, port: u16, plugin_dir: String, config_token: Stri
                         break;
                     }
 
-                    match fetch_beta_releases(
-                        &beta_cache_for_preload,
-                        &available_mirrors,
-                        &plugin.repo,
-                    )
-                    .await
+                    match fetch_beta_releases(&beta_cache_for_preload, &mirror_plan, &plugin.repo)
+                        .await
                     {
                         Ok(releases) => {
                             if !releases.is_empty() {
@@ -371,7 +411,7 @@ pub async fn start(host: &str, port: u16, plugin_dir: String, config_token: Stri
                 );
             }
             Err(e) => {
-                warn!("获取注册表失败，跳过测试版预加载: {}", e);
+                info!("暂时无法获取注册表，跳过测试版预加载: {}", e);
             }
         }
     });

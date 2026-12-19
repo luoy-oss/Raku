@@ -66,7 +66,7 @@ Napcat ──WebSocket──> Receiver（监听 ws_client_port，示例 :7000）
 6. **`PluginData` 统一序列化格式**：`{"Message": {...}}` / `{"MetaEvent": {...}}` / `{"Notice": {...}}` / `{"Request": {...}}`，SDK 端通过 `BusPayload::parse()` 反序列化。
 7. **轻量 cron 调度器**：手写 6 字段解析器（无外部 cron crate），支持 `* ? - , / L W #` 及月/周名称，`OnceLock<UnboundedSender>` + `tokio::select!`（mpsc recv + 1s interval），调度器运行在独立 tokio task 中。
 8. **优先级定向分发 + 消息阻断**：宿主通过 `Bus::publish_to()` 向指定 subscriber 定向推送消息（而非广播），按优先级降序遍历插件，若高优先级插件启用 `block_enabled` 则停止分发。**插件代码零修改**——SDK 内部透明使用预分配的 subscriber_id。
-9. **Sentinel 机制实现热重载**：`unsubscribe()` 将 subscriber 标记为 dead 并唤醒阻塞线程，`wait_pop()` 识别到哨兵 `__luo9_unsubscribed__` 后返回 `Err(BusError::Unsubscribed)`，插件循环自然退出，线程结束，`Arc<Library>` 释放后 `dlclose` 执行。
+9. **Sentinel + 可选退出回调实现热重载**：`unsubscribe()` 将 subscriber 标记为 dead 并唤醒阻塞线程，`wait_pop()` 识别到哨兵 `__luo9_unsubscribed__` 后返回 `Err(BusError::Unsubscribed)`。原生插件还可以导出可选的 `plugin_exit()`（与 `plugin_main()` 相同的 `extern "C" fn()` ABI）：宿主在停止前调用它并等待 `plugin_main` 线程退出；没有导出 `plugin_exit` 的插件视为无需处理退出，宿主直接完成卸载而不等待线程。
 10. **存活巡检兜住线程退出**：插件线程可能在宿主不知情时结束（`plugin_main` 正常返回，或嵌入式运行时的 panic 被 `catch_unwind` 捕获；原生插件 panic 会在 C ABI 边界直接 abort）。`plugin/watchdog.rs` 每 5 秒用 `PluginRuntime::is_alive()` 对账，把「线程已结束但仍标记为 active」的插件取消订阅并摘出分发列表，避免消息继续堆进无人消费的无界队列、也避免它的 `block_enabled` 继续截断后续插件。不自动重启（崩溃循环比退出更难排查），恢复交给人点「重载」。
 
 ### 总线 Topic 一览
@@ -125,11 +125,11 @@ Napcat ──WebSocket──> Receiver（监听 ws_client_port，示例 :7000）
 
 1. **加载**：宿主为每个插件预创建 subscriber（各 topic），通过 `luo9_init_subscribers` FFI 传递 ID，插件的 SDK 内部透明使用预分配 ID
 2. **优先级分发**：宿主按 priority 降序遍历插件，使用 `publish_to` 定向推送，若插件启用 `block_enabled` 则停止分发
-3. **禁用**：`PluginLifecycle` 事务内调用 `PluginManager::begin_stop()`：调用 `unsubscribe_all()` 标记 dead + 唤醒线程，立即标记 inactive、摘出句柄并刷新分发列表；随后在管理器锁之外、阻塞线程池中等待线程退出（普通禁用最多 500ms，替换/删除/重载前最多 5s）
-4. **热重载**：`PluginLifecycle::reload()` 在锁内解析路径并摘出句柄，锁外等待退出（超时则取消并保留旧文件），再重新加载 .dll/.so，创建新 subscriber，spawn 新线程
+3. **禁用**：`PluginLifecycle` 事务内调用 `PluginManager::begin_stop()`：调用 `unsubscribe_all()` 标记 dead + 唤醒线程，立即标记 inactive、摘出句柄并刷新分发列表；随后在管理器锁之外调用可选的 `plugin_exit` 回调：有回调时阻塞等待线程退出（普通禁用最多 500ms，替换/删除/重载前最多 5s），没有回调时视为无需处理退出并直接完成卸载
+4. **热重载**：`PluginLifecycle::reload()` 在锁内解析路径并摘出句柄，锁外调用退出回调并按回调有无等待退出（有回调且超时则取消并保留旧文件），再重新加载 .dll/.so，创建新 subscriber，spawn 新线程
 5. **存活巡检**：`PluginManager::reap_dead_plugins()` 每 5 秒被 watchdog 驱动一次，线程已结束的插件标记 inactive 并重建分发列表；句柄保留，所以「重载」仍能按原路径拉起新实例，WebUI 对该状态显示「⚠ 未运行」
 6. **加载失败是一等状态**：`PluginLoader::load_all()` 返回 `LoadReport`（成功项 + `LoadFailure`），失败原因按类型记录（缺 `plugin_main`、feature 未启用、白名单未列、运行时初始化失败）；`PluginManager` 按插件名保存，重载成功后清除，WebUI 显示「ⓘ 加载失败」并就地写明原因
-7. **换版不阻塞列表**：等待线程退出期间不持有 `GLOBAL_PLUGIN_MANAGER`，WebUI 的 `/api/plugins` 与 `/api/plugins/stats` 仍可正常返回；更新、安装、删除、重载共用独立生命周期事务锁串行，强制停止超时会中止文件替换/删除，旧文件与 `.versions.json` 保持不变
+7. **换版不阻塞列表**：调用退出回调与等待线程退出期间不持有 `GLOBAL_PLUGIN_MANAGER`，WebUI 的 `/api/plugins` 与 `/api/plugins/stats` 仍可正常返回；更新、安装、删除、重载共用独立生命周期事务锁串行。有退出回调且停止超时后，更新/安装仍会重命名旧文件并加载新实例（旧线程后台收尾，建议重启清理），删除/重载则中止并保留旧文件。
 
 配置通过主配置文件 `[[plugins.plugins]]` 持久化，包含 `name`、`priority`、`block_enabled` 字段。
 
@@ -265,10 +265,11 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 注册表获取、插件列表、测试版 API 与插件下载都支持镜像健康检查 + 自动最快来源：
 
-- **分类型健康检查**：raw 镜像探测注册表 JSON，release 镜像探测 GitHub 归档下载，按延迟排序
+- **分类型健康检查**：raw 镜像探测注册表 JSON 并校验正文可解析，release 镜像探测 GitHub 归档并校验 ZIP 魔数，按延迟排序
 - **缓存可用镜像**：每 5 分钟刷新；单轮探测结果为空时保留上次可用列表，缓存为空时自动回退默认镜像列表
-- **自动并行竞争**：注册表、测试版 API、插件列表与下载同时向当前可用镜像和 GitHub 直连发起请求，最先成功且校验通过的来源胜出，不再固定只等 GitHub 直连
-- **回退策略**：缓存已过期仍沿用上次排序并在后台刷新；用户手动选定镜像时优先使用该镜像
+- **自动并行竞争**：注册表、测试版 API、插件列表与下载同时向当前可用镜像和 GitHub 直连发起请求，最先成功且正文校验通过的来源胜出，不再固定只等 GitHub 直连
+- **失败日志聚合**：单个来源失败只写 debug 日志，全部来源都失败时输出一条中文 WARN 汇总；后台预加载拿不到注册表时只记 INFO
+- **回退策略**：缓存已过期仍沿用上次排序并在后台刷新；自动模式在镜像后附加 GitHub 直连兜底，用户手动选定镜像时只尝试该镜像，不回退到其他镜像或直连
 - **错误保留**：WebUI 进度面板保留失败记录直到用户手动关闭，后续成功进度不会自动收起含错误的面板
 - **所有 URL 均使用 HTTPS**
 
@@ -277,14 +278,14 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 插件下载支持实时进度推送（SSE）：
 
 - **SSE 端点**：`/api/download-progress?token=xxxxx`
-- **进度事件**：`DownloadProgress { plugin_name, status, message, progress }`
-- **status 值**：`downloading`（下载中）、`success`（成功）、`error`（失败）
+- **进度事件**：`DownloadProgress { plugin_name, status, message, progress, source }`；`source` 为空表示插件操作整体，非空表示某个并行来源
+- **status 值**：`downloading`（下载中）、`success`（成功）、`error`（失败）；重启进度共用通道，使用 `restarting`
 - **progress 范围**：0.0 - 1.0，`null` 表示不确定
-- **前端显示**：右下角浮动面板，显示进度条和状态消息
+- **前端显示**：右下角浮动面板按插件分组，每个并行来源单独一行显示进度条、主机和已下载大小；单来源失败不影响其他来源继续显示
 
 ## 技术债务
 
-1. **测试覆盖不均**：宿主侧 80 个单元测试，集中在 webui（35 个）、message/history（4 个，摘要与增量游标）、message/napcat（5 个）、connection/sender（4 个）、plugin/loader（6 个，命名、失败原因与文件定位）、plugin/task（7 个，同名覆盖、按名取消、到期匹配、下次触发时间与日期修饰符）、plugin/manager（5 个，存活巡检、加载失败记录、未加载插件禁用与重载路径）、plugin/lifecycle（2 个，等待退出不持有管理器锁、超时结果明确）、plugin/sender（2 个）等；handler 仍无测试
+1. **测试覆盖不均**：宿主侧 82 个单元测试，集中在 webui（37 个）、message/history（4 个，摘要与增量游标）、message/napcat（5 个）、connection/sender（4 个）、plugin/loader（6 个，命名、失败原因与文件定位）、plugin/task（7 个，同名覆盖、按名取消、到期匹配、下次触发时间与日期修饰符）、plugin/manager（5 个，存活巡检、加载失败记录、未加载插件禁用与重载路径）、plugin/lifecycle（4 个，等待退出不持有管理器锁、超时结果明确、退出回调超时、无回调不等待）、plugin/sender（2 个）等；handler 仍无测试
 2. **错误处理不统一**：三种模式并存——`LNErr`/`Box<dyn Error>`/`String`，应统一为 `LNErr`
 3. **无 rustfmt/clippy 配置文件**：仓库已移除自动 CI 检查工作流（`.github/workflows/ci.yml`），保留 `.github/workflows/build.yml` 与 `.github/workflows/publish.yml` 用于 tag 构建与注册表发布；质量检查需本地手动执行 `cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings`，也还没有 `rustfmt.toml` / `clippy.toml` 去固定细粒度规则
 
@@ -294,6 +295,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 ```c
 extern "C" fn plugin_main()  // 在独立线程中运行；panic 跨 C ABI 边界直接 abort，由 panic hook 记位置
+extern "C" fn plugin_exit()  // 可选导出；宿主卸载前调用，未导出视为无需处理退出
 ```
 
 `luo9_core` 暴露的核心 FFI 函数：

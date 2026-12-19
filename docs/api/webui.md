@@ -109,12 +109,12 @@
 ### POST /api/plugins/{name}/update?version=xxx
 
 更新已安装插件；`version` 省略时更新到注册表中的最新稳定版，指定 `0.1.0-beta.N` 这类测试版时会按需拉取 release 列表。进度通过 `/api/download-progress` 推送。
-替换旧文件前最多等待插件线程退出 5 秒；超时返回 500 与中文错误，旧插件文件及 `.versions.json` 不变。等待期间 `GET /api/plugins` 与 `GET /api/plugins/stats` 仍可正常响应。
+替换旧文件前最多等待插件线程退出 5 秒；旧线程未退出时仍会重命名旧文件并加载新实例，响应消息会提示重启宿主清理后台旧线程。等待期间 `GET /api/plugins` 与 `GET /api/plugins/stats` 仍可正常响应。
 
 ### POST /api/plugins/update-all
 
 一键把已安装插件升到注册表里的最新稳定版（测试版仍走单插件 `?version=`）。注册表只拉取一次，
-候选按插件名排序串行更新；单个插件失败不会中断批次，失败原因随结果返回。单个插件强制停止超时只记为该插件失败，不修改它的旧文件与版本记录。
+候选按插件名排序串行更新；单个插件失败不会中断批次，失败原因随结果返回。单个插件强制停止超时不会中断批次，仍会替换旧文件并加载新实例（旧线程后台收尾，建议重启清理）。
 
 ```json
 {
@@ -134,7 +134,7 @@
 
 ### GET /api/plugins/{name}/beta-releases
 
-获取指定插件在 GitHub 上的预发布版本列表（含 `tag`、`channel`、`assets`、`published_at`）。直连 GitHub API，带 ETag 缓存，无镜像回退。
+获取指定插件在 GitHub 上的预发布版本列表（含 `tag`、`channel`、`assets`、`published_at`）。并行尝试当前 raw 镜像与 GitHub 直连，带 ETag 缓存；单个来源失败不影响其他来源。
 
 ### PUT /api/plugins/{name}/priority
 
@@ -146,7 +146,7 @@
 
 ### GET /api/registry
 
-获取可用插件列表（含 tags、sdk_version）。
+获取可用插件列表（含 tags、sdk_version）。注册表会并行向当前可用 raw 镜像与 GitHub 直连请求，只接受能解析为注册表的正文；某个来源失败不会中断，全部来源失败时返回 HTTP 502。
 
 ### POST /api/plugins/install/{name}
 
@@ -163,7 +163,7 @@ data: {"plugin_name":"example","status":"success","message":"安装成功","prog
 
 ### GET /api/mirrors
 
-镜像健康状态。
+镜像健康状态。`raw_mirrors` 只包含探测正文能解析为注册表的镜像，`release_mirrors` 只包含探测响应为 ZIP 归档的镜像。
 
 ### PUT /api/mirrors/select
 

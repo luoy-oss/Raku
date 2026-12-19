@@ -40,12 +40,12 @@ pub(crate) async fn api_restart(State(state): State<Arc<WebuiState>>) -> impl In
     info!("收到重启请求");
 
     // 发送重启进度
-    let _ = state.progress_tx.send(DownloadProgress {
-        plugin_name: "system".to_string(),
-        status: "restarting".to_string(),
-        message: "正在准备重启...".to_string(),
-        progress: Some(0.0),
-    });
+    let _ = state.progress_tx.send(DownloadProgress::operation(
+        "system",
+        ProgressStatus::Restarting,
+        "正在准备重启...",
+        Some(0.0),
+    ));
 
     // 发送重启信号
     crate::RESTART_TX.send(true).ok();

@@ -51,19 +51,30 @@ plugins/
 
 **入口**：共享库导出 `plugin_main`，签名是 `extern "C" fn()`。没有这个符号的库会被跳过，日志里会写「插件 xxx 未导出 plugin_main」。
 
+**可选退出回调**：共享库可以额外导出 `plugin_exit`，签名同样是 `extern "C" fn()`。宿主在禁用、删除、更新、重载前会先取消订阅，再调用它并等待 `plugin_main` 线程退出；回调里只应设置插件自己的停止标记并尽快返回。没有导出 `plugin_exit` 时，宿主按约定视为该插件无需处理退出，不再等待线程。
+
 **示例**（Rust）：
 
 ```rust
 // 插件 crate 的 src/lib.rs
 // Cargo.toml 里需要 crate-type = ["cdylib"]
 use luo9_sdk::bus::Bus;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static RUNNING: AtomicBool = AtomicBool::new(true);
+
+// 可选退出回调：宿主卸载插件时调用，只负责通知 plugin_main 退出
+#[unsafe(no_mangle)]
+pub extern "C" fn plugin_exit() {
+    RUNNING.store(false, Ordering::Relaxed);
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn plugin_main() {
     let topic = Bus::topic("luo9_message");
     let sub = topic.subscribe().unwrap();
 
-    loop {
+    while RUNNING.load(Ordering::Relaxed) {
         if let Some(json) = topic.pop(sub) {
             // json 是 {"Message": {...}}，解析方式见 SDK 的 BusPayload
             eprintln!("收到消息: {}", json);
@@ -79,7 +90,8 @@ pub extern "C" fn plugin_main() {
 
 - 不要在插件里调用 `Bus::init()`，宿主在加载插件前已经初始化过总线。
 - 插件线程是独立 OS 线程，阻塞调用不影响 tokio 运行时。
-- 插件被禁用时，`wait_pop` 返回 `Err(BusError::Unsubscribed)`；用 `pop` 轮询的插件会拿到 `None`。两种情况都应当退出循环，线程结束宿主才会卸载动态库。
+- 插件被禁用时宿主仍会取消所有订阅：`wait_pop` 返回 `Err(BusError::Unsubscribed)`。用 `pop` 轮询的插件从 `None` 分不清「没有消息」和「已取消订阅」，循环里要检查 `plugin_exit` 设置的停止标记并退出 `plugin_main`；有退出回调时宿主最多等待线程 5 秒，线程结束才会卸载动态库。
+- 退出回调必须尽快返回，耗时清理放在 `plugin_main` 循环结束后的收尾代码里；回调卡住也会被宿主按超时处理。
 
 ---
 
@@ -328,12 +340,14 @@ block_enabled = false
 | 操作 | 宿主动作 | 插件侧表现 |
 |---|---|---|
 | 启动 | 预建 subscriber → 交给运行时 → 起线程 → 调用 `plugin_main()` | 正常收发 |
-| 禁用 | 对所有 topic `unsubscribe`，等线程退出（最多 500ms，等待在管理器锁外），再释放运行时 | `wait_pop` 返回 `Err(Unsubscribed)`；`pop` 轮询者拿到 `None`，应退出循环 |
-| 热重载 | 禁用（强制等线程退出，最多 5s；超时取消并保留旧文件）→ 重新加载 → 新建 subscriber → 起新线程 | 新实例重新 `subscribe`，拿到新的 ID |
+| 禁用 | 对所有 topic `unsubscribe` → 存在 `plugin_exit` 时调用它并等待线程退出（最多 500ms，等待在管理器锁外）→ 释放运行时；没有 `plugin_exit` 时视为无需处理退出，不再等待 | 有 `plugin_exit` 时设置停止标记，让 `plugin_main` 退出循环；`wait_pop` 同时会返回 `Err(Unsubscribed)` |
+| 热重载 | 禁用阶段相同（有回调时最多等 5s，超时取消并保留旧文件）→ 重新加载 → 新建 subscriber → 起新线程 | 新实例重新 `subscribe`，拿到新的 ID |
 | 改优先级 / 阻断 | 重建分发列表 | 无感知 |
 | 存活巡检 | 每 5 秒检查线程是否还在；已退出的插件取消订阅、摘出分发列表 | 无感知；日志点名，WebUI 显示「⚠ 未运行」 |
 
-禁用超时后宿主仍会把插件标记为 inactive，但动态库可能还没真正卸载；普通禁用会留待后台收尾。替换、删除、重载前会强制停止并最多等 5s：超时直接取消本次操作并返回中文错误，旧插件文件与版本记录保持不变。等待线程退出期间不持有管理器锁，WebUI 的「已安装」列表仍可正常刷新。
+没有导出 `plugin_exit` 的插件按约定无需处理退出，卸载时不等待线程。导出 `plugin_exit` 的插件由宿主调用回调；普通禁用最多等 500ms，替换、删除、重载前最多等 5s。回调或线程等待超时后宿主仍会把插件标记为 inactive，更新/安装即使旧线程未退出，也会继续重命名旧文件并加载新实例（旧线程后台收尾，建议重启宿主清理）；删除/重载超时则取消本次操作并保留旧文件。等待期间不持有管理器锁，WebUI 的「已安装」列表仍可正常刷新。
+
+`plugin_exit` 目前由原生插件（DLL/SO）导出提供；Python/Java/JS 运行时尚未接入退出回调，按无回调约定处理。
 
 插件线程也可能在宿主不知情时结束（`plugin_main` 返回，或 panic 被宿主捕获）。宿主每 5 秒巡检一次，
 把这种插件取消订阅、摘出分发链路并在日志里点名；WebUI 显示「⚠ 未运行」，点「重载」即可拉起新实例。
@@ -426,7 +440,7 @@ WebUI 默认在 `http://127.0.0.1:27080?token=xxxxx`，插件页支持：
 - 运行状态徽章区分「运行中 / ⓘ 加载失败 / ⚠ 未运行 / 已停止」：「ⓘ 加载失败」会就地写明原因（缺 `plugin_main`、feature 未启用、白名单未列、初始化失败），「⚠ 未运行」表示文件还在但线程已退出，两者都可点「重载」恢复
 - 上传、删除插件文件（支持 `.dll` / `.so` / `.py` / `.jar` / `.js`）
 - 启用、禁用、热重载
-- 在插件商店更新/一键更新：先完整下载，再在锁外等待旧实例退出，最后原子替换并重新加载；强制停止超时会中止更新，旧文件与版本记录保持不变
+- 在插件商店更新/一键更新：先完整下载，再在锁外等待旧实例退出，最后原子替换并重新加载；旧实例线程未退出也会继续替换并加载新实例，同时提示重启清理
 - 改优先级和阻断开关
 - 实时查看运行日志
 - 从插件商店安装

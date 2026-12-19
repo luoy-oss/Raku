@@ -311,8 +311,8 @@ pub(crate) async fn api_plugin_delete(
     // 超时直接中止删除，避免删掉仍在使用的插件文件。
     let lifecycle = crate::plugin::PluginLifecycle::lock().await;
     if enabled.is_some() {
-        match lifecycle.stop_for_replace(&name).await {
-            Ok(msg) => info!("{msg}"),
+        let report = match lifecycle.stop_for_replace(&name).await {
+            Ok(report) => report,
             Err(e) => {
                 warn!("插件 {} 运行时卸载失败: {}", name, e);
                 return json_err(
@@ -320,7 +320,13 @@ pub(crate) async fn api_plugin_delete(
                     &format!("卸载插件 {name} 失败: {e}"),
                 );
             }
+        };
+        if !report.exited {
+            let message = format!("{}；已取消删除，旧文件保持不变", report.message);
+            warn!("插件 {} 运行时卸载失败: {}", name, message);
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, &message);
         }
+        info!("{}", report.message);
     }
 
     // 删除文件

@@ -18,6 +18,8 @@ pub struct NativeRuntime {
     pub thread_handle: Option<JoinHandle<()>>,
     pub subscriber_ids: HashMap<String, usize>,
     pub path: PathBuf,
+    /// 插件可选的退出回调 `plugin_exit`；没有导出时为 None，视为无需处理退出。
+    plugin_exit: Option<unsafe extern "C" fn()>,
 }
 
 impl PluginRuntime for NativeRuntime {
@@ -49,6 +51,18 @@ impl PluginRuntime for NativeRuntime {
         }
     }
 
+    fn request_exit(&mut self) -> bool {
+        let Some(plugin_exit) = self.plugin_exit else {
+            return false;
+        };
+        // SAFETY: 回调在加载时按 `extern "C" fn()` ABI 解析，且动态库在运行时存活期间保持加载。
+        unsafe {
+            plugin_exit();
+        }
+        info!("插件 {} 退出回调已执行", self.name);
+        true
+    }
+
     fn subscriber_ids(&self) -> &HashMap<String, usize> {
         &self.subscriber_ids
     }
@@ -65,6 +79,12 @@ impl NativeRuntime {
         let lib = unsafe {
             Arc::new(Library::new(path).map_err(|e| format!("加载动态库失败: {}", e))?)
         };
+        // plugin_exit 是可选导出；没有它说明插件无需处理退出。
+        let plugin_exit = unsafe {
+            lib.get::<unsafe extern "C" fn()>(b"plugin_exit\0")
+                .ok()
+                .map(|symbol| *symbol)
+        };
 
         let file_name = path
             .file_name()
@@ -78,6 +98,7 @@ impl NativeRuntime {
             thread_handle: None,
             subscriber_ids: HashMap::new(),
             path: path.clone(),
+            plugin_exit,
         })
     }
 

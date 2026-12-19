@@ -14,12 +14,20 @@ pub trait PluginRuntime: Send {
     /// 检查插件是否仍在运行
     fn is_alive(&self) -> bool;
 
-    /// 等待插件线程结束（调用方需先通过 `subscriber_ids` 取消订阅来请求退出）。
+    /// 等待插件线程结束（调用方需先取消订阅，并在插件提供退出回调时调用 `request_exit`）。
     ///
     /// timeout 为 None 时一直等到线程结束（删除/替换插件文件前的强制等待），
     /// 为 Some 时最多等这么久。返回线程是否已结束：false 表示已超时，
     /// 线程仍在后台收尾，调用方可以继续，但不该立刻删除它正在使用的文件。
     fn stop(&mut self, timeout: Option<Duration>) -> Result<bool, String>;
+
+    /// 请求插件退出：插件提供退出回调时调用它并返回 true。
+    ///
+    /// 返回 false 表示插件没有注册退出回调，按约定无需处理退出，宿主不再等待
+    /// 对应线程。默认实现即“没有退出回调”，嵌入式运行时可按同一约定接入。
+    fn request_exit(&mut self) -> bool {
+        false
+    }
 
     /// 获取插件的 subscriber ID 映射
     fn subscriber_ids(&self) -> &HashMap<String, usize>;

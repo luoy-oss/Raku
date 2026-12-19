@@ -691,7 +691,7 @@
     const btn = document.getElementById('update-all-btn');
     btn.disabled = true;
     btn.textContent = '⏳ 更新中...';
-    showDownloadProgress(`批量更新 ${pending.length} 个插件`);
+    prepareDownloadProgress('全部插件', `准备更新 ${pending.length} 个插件...`);
 
     try {
       const resp = await fetch(apiUrl('/api/plugins/update-all'), { method: 'POST' });
@@ -699,18 +699,23 @@
       showToast(data.message || '一键更新完成', data.ok);
       (data.results || []).filter(r => !r.ok).forEach(r => {
         console.warn('插件更新失败:', r.name, r.message);
-        updateDownloadProgress({
-          status: 'error',
-          message: `插件 ${r.name} 更新失败: ${r.message}`,
-          progress: null,
-        });
       });
+      if (data.ok) {
+        updateDownloadProgress({
+          plugin_name: '全部插件',
+          status: 'success',
+          message: data.message || '一键更新完成',
+          progress: 1.0,
+        });
+      } else {
+        reportDownloadError('全部插件', data.message || '一键更新失败');
+      }
       refreshInstalled();
       refreshStore();
       refreshStatus();
     } catch (e) {
       showToast('一键更新失败: ' + e.message, false);
-      updateDownloadProgress({ status: 'error', message: '一键更新失败: ' + e.message, progress: null });
+      reportDownloadError('全部插件', '一键更新失败: ' + e.message);
       refreshUpdateAllButton();
     }
   };
@@ -823,25 +828,29 @@
       const btn = event.target;
       btn.disabled = true;
       btn.textContent = '安装中...';
-
-      // 显示下载进度面板
-      showDownloadProgress(name);
+      prepareDownloadProgress(name);
 
       const resp = await fetch(apiUrl(url), { method: 'POST' });
       const data = await resp.json();
       showToast(data.message, data.ok);
       if (data.ok) {
+        updateDownloadProgress({
+          plugin_name: name,
+          status: 'success',
+          message: data.message || '安装成功',
+          progress: 1.0,
+        });
         refreshInstalled();
         refreshStore();
         refreshStatus();
       } else {
-        updateDownloadProgress({ status: 'error', message: data.message || '安装失败', progress: null });
+        reportDownloadError(name, data.message || '安装失败');
         btn.disabled = false;
         btn.textContent = '安装';
       }
     } catch (e) {
       showToast('请求失败: ' + e.message, false);
-      updateDownloadProgress({ status: 'error', message: '请求失败: ' + e.message, progress: null });
+      reportDownloadError(name, '请求失败: ' + e.message);
     }
   };
 
@@ -858,9 +867,7 @@
       const btn = event.target;
       btn.disabled = true;
       btn.textContent = '更新中...';
-
-      // 显示下载进度面板
-      showDownloadProgress(name);
+      prepareDownloadProgress(name);
 
       let url = `/api/plugins/${encodeURIComponent(name)}/update`;
       if (version) url += `?version=${encodeURIComponent(version)}`;
@@ -869,24 +876,31 @@
       showToast(data.message, data.ok);
 
       if (data.ok) {
+        updateDownloadProgress({
+          plugin_name: name,
+          status: 'success',
+          message: data.message || '更新成功',
+          progress: 1.0,
+        });
         refreshInstalled();
         refreshStore();
         refreshStatus();
       } else {
-        updateDownloadProgress({ status: 'error', message: data.message || '更新失败', progress: null });
+        reportDownloadError(name, data.message || '更新失败');
         btn.disabled = false;
         btn.textContent = '更新';
       }
     } catch (e) {
       showToast('请求失败: ' + e.message, false);
-      updateDownloadProgress({ status: 'error', message: '请求失败: ' + e.message, progress: null });
+      reportDownloadError(name, '请求失败: ' + e.message);
     }
   };
 
   // ── 下载进度 ───────────────────────────
   let downloadEventSource = null;
-  let downloadErrors = [];
   let progressHideTimer = null;
+  let downloadGroups = new Map();
+  let downloadPanelCollapsed = false;
 
   function initDownloadProgress() {
     // 建立 SSE 连接接收下载进度
@@ -900,19 +914,21 @@
       downloadEventSource.onmessage = function (event) {
         try {
           const progress = JSON.parse(event.data);
+          if (!progress || !progress.plugin_name) return;
+          // 重启进度由独立面板展示，不混入下载任务列表
+          if (progress.plugin_name === 'system' && progress.status === 'restarting') return;
           updateDownloadProgress(progress);
-
-          // 只有成功且面板里没有错误才自动收起；错误保留到用户手动关闭
-          if (progress.status === 'success' && downloadErrors.length === 0) {
-            scheduleHideDownloadProgress(3000);
-          }
         } catch (e) {
           console.error('解析下载进度失败:', e);
         }
       };
 
       downloadEventSource.onerror = function () {
-        // 连接断开时重连
+        // EventSource 自带重连；关闭后只保留一条重连路径，避免叠加连接
+        if (downloadEventSource) {
+          downloadEventSource.close();
+          downloadEventSource = null;
+        }
         setTimeout(connectSSE, 5000);
       };
     }
@@ -920,97 +936,290 @@
     connectSSE();
   }
 
-  function showDownloadProgress(pluginName) {
-    if (progressHideTimer) {
-      clearTimeout(progressHideTimer);
-      progressHideTimer = null;
+  function sourceHostLabel(sourceUrl) {
+    try {
+      return new URL(sourceUrl).hostname || sourceUrl;
+    } catch (e) {
+      return sourceUrl;
     }
-    let panel = document.getElementById('download-progress');
-    if (!panel) {
-      panel = document.createElement('div');
-      panel.id = 'download-progress';
-      panel.className = 'download-progress';
-      document.body.appendChild(panel);
-    }
+  }
 
+  function ensureDownloadPanel() {
+    let panel = document.getElementById('download-progress');
+    if (panel) return panel;
+
+    panel = document.createElement('div');
+    panel.id = 'download-progress';
+    panel.className = 'download-progress show';
     panel.innerHTML = `
       <div class="download-progress-header">
         <span class="download-progress-icon">📦</span>
-        <span class="download-progress-title">正在处理 ${esc(pluginName)}</span>
+        <div class="download-progress-heading">
+          <span class="download-progress-title">下载任务</span>
+          <span class="download-progress-summary" id="download-progress-summary"></span>
+        </div>
         <button class="download-progress-close" title="关闭" onclick="closeDownloadProgress()">×</button>
       </div>
-      <div class="download-progress-bar-container">
-        <div class="download-progress-bar" id="download-progress-bar"></div>
-      </div>
-      <div class="download-progress-message" id="download-progress-message">准备中...</div>
-      <div class="download-progress-errors" id="download-progress-errors"></div>
+      <div class="download-progress-groups" id="download-progress-groups"></div>
     `;
-    // 重新渲染面板时把之前累积的错误带回来，避免被新一轮更新进度清掉
-    renderDownloadErrors();
+    document.body.appendChild(panel);
+    return panel;
+  }
 
+  function showDownloadPanel() {
+    const panel = ensureDownloadPanel();
     panel.classList.add('show');
+    downloadPanelCollapsed = false;
+  }
+
+  function createDownloadGroup(key) {
+    ensureDownloadPanel();
+    const list = document.getElementById('download-progress-groups');
+
+    const el = document.createElement('section');
+    el.className = 'download-group is-downloading';
+
+    const header = document.createElement('div');
+    header.className = 'download-group-header';
+    const name = document.createElement('span');
+    name.className = 'download-group-name';
+    name.textContent = key;
+    name.title = key;
+    const status = document.createElement('span');
+    status.className = 'download-group-status';
+    header.append(name, status);
+
+    const message = document.createElement('div');
+    message.className = 'download-group-message';
+
+    const sources = document.createElement('div');
+    sources.className = 'download-source-list';
+
+    const errors = document.createElement('div');
+    errors.className = 'download-group-errors';
+
+    el.append(header, message, sources, errors);
+    list.appendChild(el);
+
+    const group = {
+      key,
+      status: 'downloading',
+      message: '',
+      errors: [],
+      sources: new Map(),
+      el,
+      statusEl: status,
+      messageEl: message,
+      sourcesEl: sources,
+      errorsEl: errors,
+    };
+    downloadGroups.set(key, group);
+    return group;
+  }
+
+  function createDownloadSource(group, sourceUrl) {
+    const el = document.createElement('div');
+    el.className = 'download-source is-downloading';
+
+    const head = document.createElement('div');
+    head.className = 'download-source-head';
+    const host = document.createElement('span');
+    host.className = 'download-source-host';
+    host.textContent = sourceHostLabel(sourceUrl);
+    host.title = sourceUrl;
+    const percent = document.createElement('span');
+    percent.className = 'download-source-percent';
+    head.append(host, percent);
+
+    const track = document.createElement('div');
+    track.className = 'download-source-bar-track';
+    const bar = document.createElement('div');
+    bar.className = 'download-source-bar';
+    track.appendChild(bar);
+
+    const message = document.createElement('div');
+    message.className = 'download-source-message';
+
+    el.append(head, track, message);
+    group.sourcesEl.appendChild(el);
+
+    const source = {
+      key: sourceUrl,
+      status: 'downloading',
+      message: '',
+      progress: null,
+      el,
+      percentEl: percent,
+      trackEl: track,
+      barEl: bar,
+      messageEl: message,
+    };
+    group.sources.set(sourceUrl, source);
+    return source;
+  }
+
+  function renderDownloadGroup(group) {
+    group.el.classList.remove('is-downloading', 'is-success', 'is-error');
+    group.el.classList.add('is-' + group.status);
+
+    group.statusEl.className = 'download-group-status ' + group.status;
+    if (group.status === 'error') {
+      group.statusEl.textContent = '失败';
+    } else if (group.status === 'success') {
+      group.statusEl.textContent = group.errors.length > 0 ? '完成（有失败记录）' : '已完成';
+    } else {
+      group.statusEl.textContent = '下载中';
+    }
+
+    group.messageEl.textContent = group.message || '';
+    group.messageEl.style.display = group.message ? '' : 'none';
+
+    group.errorsEl.replaceChildren();
+    group.errors.forEach(text => {
+      const item = document.createElement('div');
+      item.className = 'download-progress-error';
+      item.textContent = text;
+      group.errorsEl.appendChild(item);
+    });
+  }
+
+  function renderDownloadSource(source) {
+    source.el.classList.remove('is-downloading', 'is-success', 'is-error', 'is-cancelled');
+    source.el.classList.add('is-' + source.status);
+
+    const hasProgress = source.progress !== null && source.progress !== undefined;
+    const indeterminate = !hasProgress && source.status === 'downloading';
+    source.trackEl.classList.toggle('is-indeterminate', indeterminate);
+    if (hasProgress) {
+      const percent = Math.max(0, Math.min(100, Math.round(source.progress * 100)));
+      source.barEl.style.width = percent + '%';
+    } else if (!indeterminate) {
+      source.barEl.style.width = '0%';
+    }
+
+    if (source.status === 'success') {
+      source.percentEl.textContent = '成功';
+    } else if (source.status === 'error') {
+      source.percentEl.textContent = '失败';
+    } else if (source.status === 'cancelled') {
+      source.percentEl.textContent = '未采用';
+    } else if (hasProgress) {
+      source.percentEl.textContent = Math.round(source.progress * 100) + '%';
+    } else {
+      source.percentEl.textContent = '下载中';
+    }
+
+    source.messageEl.textContent = source.message || '';
+    source.messageEl.title = source.message || '';
+  }
+
+  function cancelPendingSources(group) {
+    group.sources.forEach(source => {
+      if (source.status === 'downloading') {
+        source.status = 'cancelled';
+        source.message = '已停止，未采用该来源';
+        renderDownloadSource(source);
+      }
+    });
+  }
+
+  function normalizeDownloadStatus(status) {
+    if (status === 'success' || status === 'error') return status;
+    return 'downloading';
   }
 
   function updateDownloadProgress(progress) {
-    const panel = document.getElementById('download-progress');
-    if (!panel) return;
-    const bar = document.getElementById('download-progress-bar');
-    const message = document.getElementById('download-progress-message');
+    if (!progress || !progress.plugin_name) return;
+    const key = progress.plugin_name;
+    const isNewGroup = !downloadGroups.has(key);
+    let group = downloadGroups.get(key);
+    if (!group) {
+      group = createDownloadGroup(key);
+    }
 
-    if (bar) {
-      bar.classList.remove('error', 'success');
+    const status = normalizeDownloadStatus(progress.status);
+    if (progress.source) {
+      let source = group.sources.get(progress.source);
+      if (!source) {
+        source = createDownloadSource(group, progress.source);
+      }
+      source.status = status;
+      if (progress.message) source.message = progress.message;
       if (progress.progress !== null && progress.progress !== undefined) {
-        bar.style.width = `${Math.round(progress.progress * 100)}%`;
+        source.progress = progress.progress;
       }
-      // 根据状态改变颜色
-      if (progress.status === 'error') {
-        bar.classList.add('error');
-      } else if (progress.status === 'success') {
-        bar.classList.add('success');
+      renderDownloadSource(source);
+      // 任一来源成功即代表竞争结束，其余仍在进行的来源不会再被采用
+      if (status === 'success') {
+        cancelPendingSources(group);
       }
+    } else {
+      group.status = status;
+      if (progress.message) group.message = progress.message;
+      if (status === 'success' || status === 'error') {
+        cancelPendingSources(group);
+      }
+      if (status === 'error') {
+        const text = progress.message || '操作失败';
+        if (!group.errors.includes(text)) {
+          group.errors.push(text);
+        }
+      }
+      renderDownloadGroup(group);
     }
 
-    if (progress.status === 'error') {
-      if (progressHideTimer) {
-        clearTimeout(progressHideTimer);
-        progressHideTimer = null;
-      }
-      panel.classList.add('show');
-      const text = progress.message || '操作失败';
-      if (!downloadErrors.includes(text)) {
-        downloadErrors.push(text);
-        renderDownloadErrors();
-      }
+    // 新任务、错误和未手动关闭时展示面板；用户关闭后只继续更新数据，不弹出旧任务
+    if (isNewGroup || status === 'error' || !downloadPanelCollapsed) {
+      showDownloadPanel();
     }
-
-    if (message) {
-      message.classList.remove('error', 'success');
-      message.textContent = progress.message;
-
-      // 根据状态改变样式
-      if (progress.status === 'error') {
-        message.classList.add('error');
-      } else if (progress.status === 'success') {
-        message.classList.add('success');
-      }
-    }
+    refreshDownloadPanelState();
   }
 
-  function renderDownloadErrors() {
-    const container = document.getElementById('download-progress-errors');
-    if (!container) return;
-    container.innerHTML = downloadErrors
-      .map(text => `<div class="download-progress-error">${esc(text)}</div>`)
-      .join('');
+  function refreshDownloadPanelState() {
+    const groups = Array.from(downloadGroups.values());
+    if (groups.length === 0) {
+      hideDownloadProgress();
+      return;
+    }
+
+    const summary = document.getElementById('download-progress-summary');
+    if (summary) {
+      const active = groups.filter(group => group.status === 'downloading').length;
+      const failed = groups.filter(group => group.errors.length > 0).length;
+      const parts = [];
+      if (active > 0) parts.push(active + ' 个进行中');
+      if (failed > 0) parts.push(failed + ' 个有失败记录');
+      if (active === 0 && failed === 0) parts.push(groups.length + ' 个已完成');
+      summary.textContent = parts.join(' · ');
+    }
+
+    const hasErrors = groups.some(group => group.errors.length > 0);
+    const allTerminal = groups.every(group => group.status === 'success' || group.status === 'error');
+    if (allTerminal && !hasErrors) {
+      scheduleHideDownloadProgress(3000);
+    } else if (progressHideTimer) {
+      clearTimeout(progressHideTimer);
+      progressHideTimer = null;
+    }
   }
 
   function scheduleHideDownloadProgress(delay) {
-    if (downloadErrors.length > 0) return;
     if (progressHideTimer) clearTimeout(progressHideTimer);
     progressHideTimer = setTimeout(() => {
       progressHideTimer = null;
+      const groups = Array.from(downloadGroups.values());
+      if (groups.some(group => group.status === 'downloading' || group.errors.length > 0)) {
+        return;
+      }
+      clearDownloadPanelContent();
       hideDownloadProgress();
     }, delay);
+  }
+
+  function clearDownloadPanelContent() {
+    downloadGroups.clear();
+    const list = document.getElementById('download-progress-groups');
+    if (list) list.replaceChildren();
   }
 
   function hideDownloadProgress() {
@@ -1024,8 +1233,35 @@
     }
   }
 
+  function prepareDownloadProgress(pluginName, message) {
+    updateDownloadProgress({
+      plugin_name: pluginName,
+      status: 'downloading',
+      message: message || '准备中...',
+      progress: null,
+    });
+  }
+
+  function reportDownloadError(pluginName, message) {
+    updateDownloadProgress({
+      plugin_name: pluginName,
+      status: 'error',
+      message: message || '操作失败',
+      progress: null,
+    });
+  }
+
   window.closeDownloadProgress = function () {
-    downloadErrors = [];
+    downloadPanelCollapsed = true;
+    Array.from(downloadGroups.values()).forEach(group => {
+      group.errors = [];
+      if (group.status !== 'downloading') {
+        group.el.remove();
+        downloadGroups.delete(group.key);
+      } else {
+        renderDownloadGroup(group);
+      }
+    });
     hideDownloadProgress();
   };
 

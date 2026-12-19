@@ -75,6 +75,60 @@ pub(crate) const MIRROR_CHECK_INTERVAL_SECS: u64 = 300; // 5 分钟
 /// 并行尝试下载来源的批次大小：同时向多个来源发起请求，最快完成的胜出
 pub(crate) const MIRROR_RACE_BATCH_SIZE: usize = 4;
 
+/// 镜像用途：Raw 文件（注册表 / API）或 Release 下载。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MirrorKind {
+    Raw,
+    Release,
+}
+
+impl MirrorKind {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "raw" => Some(Self::Raw),
+            "release" => Some(Self::Release),
+            _ => None,
+        }
+    }
+
+    fn allowed_mirrors(self) -> &'static [&'static str] {
+        match self {
+            Self::Raw => GITHUB_RAW_MIRRORS,
+            Self::Release => GITHUB_RELEASE_MIRRORS,
+        }
+    }
+
+    fn cache_mirrors(self, cache: &MirrorCache) -> &[MirrorStatus] {
+        match self {
+            Self::Raw => &cache.raw_mirrors,
+            Self::Release => &cache.release_mirrors,
+        }
+    }
+}
+
+/// 一次请求可用的镜像方案。
+///
+/// 手动方案只生成用户选中的那个镜像地址；自动方案才附加 GitHub 直连兜底。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MirrorPlan {
+    Manual(String),
+    Auto(Vec<String>),
+}
+
+impl MirrorPlan {
+    /// 根据原始 GitHub 地址生成实际请求 URL。
+    pub(crate) fn request_urls(&self, original_url: &str) -> Vec<String> {
+        match self {
+            Self::Manual(mirror) => vec![format!("{mirror}{original_url}")],
+            Self::Auto(mirrors) => mirrors
+                .iter()
+                .map(|mirror| format!("{mirror}{original_url}"))
+                .chain(std::iter::once(original_url.to_string()))
+                .collect(),
+        }
+    }
+}
+
 /// 并行检查所有镜像的连通性，按延迟排序
 pub(crate) async fn check_mirrors_health(cache: &Arc<RwLock<Option<MirrorCache>>>) {
     info!("开始镜像健康检查...");
@@ -92,8 +146,18 @@ pub(crate) async fn check_mirrors_health(cache: &Arc<RwLock<Option<MirrorCache>>
 
     // raw 与 release 并行探测，各自过滤可用镜像并按延迟排序
     let (raw_mirrors, release_mirrors) = tokio::join!(
-        probe_mirrors(&client, GITHUB_RAW_MIRRORS, MIRROR_TEST_URL),
-        probe_mirrors(&client, GITHUB_RELEASE_MIRRORS, MIRROR_RELEASE_TEST_URL),
+        probe_mirrors(
+            &client,
+            GITHUB_RAW_MIRRORS,
+            MIRROR_TEST_URL,
+            mirror_serves_registry,
+        ),
+        probe_mirrors(
+            &client,
+            GITHUB_RELEASE_MIRRORS,
+            MIRROR_RELEASE_TEST_URL,
+            mirror_serves_archive,
+        ),
     );
 
     // 更新缓存：某一类探测结果为空时保留上次可用列表，避免短暂抖动把镜像全清掉
@@ -129,11 +193,12 @@ pub(crate) async fn check_mirrors_health(cache: &Arc<RwLock<Option<MirrorCache>>
     );
 }
 
-/// 并行探测一组镜像，返回过滤后的可用镜像（按延迟升序）
+/// 并行探测一组镜像，读取正文并用 `validate` 校验内容，返回按延迟升序的可用镜像。
 async fn probe_mirrors(
     client: &reqwest::Client,
     mirrors: &[&str],
     test_url: &str,
+    validate: fn(&[u8]) -> bool,
 ) -> Vec<MirrorStatus> {
     let probes = mirrors.iter().map(|mirror| {
         let client = client.clone();
@@ -141,21 +206,40 @@ async fn probe_mirrors(
         let mirror = mirror.to_string();
         async move {
             let start = std::time::Instant::now();
-            let result = client
+            let available = match client
                 .get(&url)
                 .header("User-Agent", "luo9-bot")
                 .send()
-                .await;
+                .await
+            {
+                Ok(response) if response.status().is_success() => match response.bytes().await {
+                    Ok(body) => validate(&body),
+                    Err(_) => false,
+                },
+                _ => false,
+            };
             let latency = start.elapsed().as_millis() as u64;
             MirrorStatus {
                 url: mirror,
                 latency_ms: latency,
-                available: result.map(|r| r.status().is_success()).unwrap_or(false),
+                available,
             }
         }
     });
     let results = futures_util::future::join_all(probes).await;
     sort_available_mirrors(results)
+}
+
+/// raw 镜像返回的正文必须能解析为注册表，空正文、跳转页与 HTML 错误页一律判为不可用。
+pub(crate) fn mirror_serves_registry(body: &[u8]) -> bool {
+    std::str::from_utf8(body)
+        .map(|text| super::registry::parse_registry(text).is_ok())
+        .unwrap_or(false)
+}
+
+/// release 镜像探测的是 GitHub 归档，正文应以 ZIP 魔数 `PK` 开头。
+pub(crate) fn mirror_serves_archive(body: &[u8]) -> bool {
+    body.starts_with(b"PK")
 }
 
 /// 过滤不可用镜像并按延迟升序排序
@@ -178,51 +262,35 @@ pub(crate) fn merge_probe_results(
 }
 
 /// 默认镜像列表：缓存为空或尚未完成健康检查时仍会尝试所有已知镜像。
-fn default_mirrors(mirror_type: &str) -> Vec<String> {
-    match mirror_type {
-        "raw" => GITHUB_RAW_MIRRORS
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect(),
-        "release" => GITHUB_RELEASE_MIRRORS
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect(),
-        _ => Vec::new(),
-    }
+fn default_mirrors(kind: MirrorKind) -> Vec<String> {
+    kind.allowed_mirrors()
+        .iter()
+        .map(|mirror| (*mirror).to_string())
+        .collect()
 }
 
-/// 获取可用镜像列表（优先使用用户选择，否则按延迟排序）
-pub(crate) async fn get_available_mirrors(
+/// 解析当前镜像方案：手动选择优先，否则使用按延迟排序的缓存镜像。
+pub(crate) async fn resolve_mirror_plan(
     cache: &Arc<RwLock<Option<MirrorCache>>>,
     user_selected: &Arc<RwLock<Option<String>>>,
-    mirror_type: &str, // "raw" 或 "release"
-) -> Vec<String> {
-    // 优先使用用户手动选择的镜像
-    let selected_read = user_selected.read().await;
-    if let Some(ref mirror) = *selected_read {
-        return vec![mirror.clone()];
+    kind: MirrorKind,
+) -> MirrorPlan {
+    if let Some(mirror) = user_selected.read().await.clone() {
+        return MirrorPlan::Manual(mirror);
     }
-    drop(selected_read);
 
-    // 否则优先使用缓存中按延迟排序的镜像；即使已过期也沿用上次排序，
-    // 后台健康检查会继续刷新。缓存为空时回退默认列表，不能退化成只直连 GitHub。
+    // 即使缓存已过期也沿用上次排序，后台健康检查会继续刷新。
+    // 缓存为空时回退默认列表，不能退化成只直连 GitHub。
     let cache_read = cache.read().await;
-    let cached = cache_read
+    if let Some(mirrors) = cache_read
         .as_ref()
-        .and_then(|cache_data| match mirror_type {
-            "raw" => Some(&cache_data.raw_mirrors),
-            "release" => Some(&cache_data.release_mirrors),
-            _ => None,
-        });
-
-    if let Some(mirrors) = cached
+        .map(|cache_data| kind.cache_mirrors(cache_data))
         && !mirrors.is_empty()
     {
-        return mirrors.iter().map(|mirror| mirror.url.clone()).collect();
+        return MirrorPlan::Auto(mirrors.iter().map(|mirror| mirror.url.clone()).collect());
     }
 
-    default_mirrors(mirror_type)
+    MirrorPlan::Auto(default_mirrors(kind))
 }
 
 /// 返回镜像健康状态
@@ -270,13 +338,11 @@ pub(crate) async fn api_mirror_select(
     }
 
     // 验证镜像 URL 是否在允许列表中
-    let valid_mirrors = match req.mirror_type.as_str() {
-        "raw" => GITHUB_RAW_MIRRORS,
-        "release" => GITHUB_RELEASE_MIRRORS,
-        _ => return json_err(StatusCode::BAD_REQUEST, "无效的镜像类型"),
+    let Some(kind) = MirrorKind::parse(&req.mirror_type) else {
+        return json_err(StatusCode::BAD_REQUEST, "无效的镜像类型");
     };
 
-    if !valid_mirrors.contains(&req.mirror.as_str()) {
+    if !kind.allowed_mirrors().contains(&req.mirror.as_str()) {
         return json_err(StatusCode::BAD_REQUEST, "指定的镜像不在允许列表中");
     }
 
@@ -285,17 +351,4 @@ pub(crate) async fn api_mirror_select(
 
     info!("用户已手动选择镜像: {}", req.mirror);
     json_ok(&format!("已选择镜像: {}", req.mirror))
-}
-
-/// 构建镜像 URL 列表：各镜像 URL + 原始 URL（镜像优先）
-///
-/// 对于 `https://github.com/...` 形式的 URL，
-/// 镜像 URL 为 `https://ghfast.top/https://github.com/...`
-pub(crate) fn build_mirrored_urls(original: &str, mirrors: &[&str]) -> Vec<String> {
-    // 镜像优先，避免直连 GitHub 超时
-    mirrors
-        .iter()
-        .map(|mirror| format!("{}{}", mirror, original))
-        .chain(std::iter::once(original.to_string()))
-        .collect()
 }
