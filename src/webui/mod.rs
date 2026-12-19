@@ -199,6 +199,8 @@ pub struct WebuiState {
     pub user_selected_mirror: Arc<RwLock<Option<String>>>,
     /// GitHub API 缓存：repo → BetaCacheEntry
     pub beta_cache: Arc<RwLock<HashMap<String, BetaCacheEntry>>>,
+    /// 下载来源的实测速度与失败记录，用于自动选优
+    pub download_ranking: Arc<RwLock<DownloadRanking>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -323,6 +325,9 @@ pub async fn start(host: &str, port: u16, plugin_dir: String, config_token: Stri
     let beta_cache = Arc::new(RwLock::new(HashMap::new()));
     let beta_cache_for_preload = beta_cache.clone();
 
+    // 下载来源实测表现缓存
+    let download_ranking = Arc::new(RwLock::new(DownloadRanking::default()));
+
     let state = Arc::new(WebuiState {
         plugin_dir,
         start_timestamp: std::time::SystemTime::now()
@@ -334,6 +339,7 @@ pub async fn start(host: &str, port: u16, plugin_dir: String, config_token: Stri
         mirror_cache: mirror_cache.clone(),
         user_selected_mirror: user_selected_mirror.clone(),
         beta_cache,
+        download_ranking,
     });
 
     // 启动镜像健康检查任务（后台预热）

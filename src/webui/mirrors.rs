@@ -72,8 +72,8 @@ pub(crate) const MIRROR_RELEASE_TEST_URL: &str =
 /// 镜像健康检查间隔（秒）
 pub(crate) const MIRROR_CHECK_INTERVAL_SECS: u64 = 300; // 5 分钟
 
-/// 并行尝试下载来源的批次大小：同时向多个来源发起请求，最快完成的胜出
-pub(crate) const MIRROR_RACE_BATCH_SIZE: usize = 4;
+/// 并行下载的并发窗口：始终只让排序最靠前的几个来源同时竞争，最快完成的胜出
+pub(crate) const MIRROR_RACE_CONCURRENCY: usize = 4;
 
 /// 镜像用途：Raw 文件（注册表 / API）或 Release 下载。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
