@@ -175,15 +175,15 @@ pub(crate) async fn update_installed_plugin(
 pub(crate) fn announce_progress(
     state: &WebuiState,
     plugin_name: &str,
-    status: &str,
+    status: ProgressStatus,
     message: &str,
 ) {
-    let _ = state.progress_tx.send(DownloadProgress {
-        plugin_name: plugin_name.to_string(),
-        status: status.to_string(),
-        message: message.to_string(),
-        progress: Some(1.0),
-    });
+    let _ = state.progress_tx.send(DownloadProgress::operation(
+        plugin_name,
+        status,
+        message,
+        Some(1.0),
+    ));
 }
 
 /// 单插件更新接口（`?version=` 留空 = 最新稳定版；可指定任意测试版）。
@@ -192,9 +192,13 @@ pub(crate) async fn api_plugin_update(
     Path(name): Path<String>,
     Query(q): Query<InstallQuery>,
 ) -> impl IntoResponse {
-    let available_mirrors =
-        get_available_mirrors(&state.mirror_cache, &state.user_selected_mirror, "raw").await;
-    let registry = match fetch_registry_with_mirrors(&available_mirrors).await {
+    let mirror_plan = resolve_mirror_plan(
+        &state.mirror_cache,
+        &state.user_selected_mirror,
+        MirrorKind::Raw,
+    )
+    .await;
+    let registry = match fetch_registry_with_mirrors(&mirror_plan).await {
         Ok(registry) => registry,
         Err(error) => {
             return json_err(StatusCode::BAD_GATEWAY, &format!("获取注册表失败: {error}"))
@@ -205,34 +209,28 @@ pub(crate) async fn api_plugin_update(
         return json_err(StatusCode::NOT_FOUND, &format!("插件 {name} 不在注册表中"))
             .into_response();
     };
-    let version = match resolve_plugin_version(
-        &state,
-        plugin,
-        &available_mirrors,
-        q.version.as_deref(),
-    )
-    .await
-    {
-        Ok(version) => version,
-        Err(error) => {
-            announce_progress(&state, &name, "error", &error);
-            return json_err(StatusCode::NOT_FOUND, &error).into_response();
-        }
-    };
+    let version =
+        match resolve_plugin_version(&state, plugin, &mirror_plan, q.version.as_deref()).await {
+            Ok(version) => version,
+            Err(error) => {
+                announce_progress(&state, &name, ProgressStatus::Error, &error);
+                return json_err(StatusCode::NOT_FOUND, &error).into_response();
+            }
+        };
 
     match update_installed_plugin(&state, &name, &plugin.repo, &version).await {
         Ok(UpdateOutcome::Updated(message)) => {
-            announce_progress(&state, &name, "success", &message);
+            announce_progress(&state, &name, ProgressStatus::Success, &message);
             json_ok(&message).into_response()
         }
         Ok(UpdateOutcome::Unchanged(message)) => json_ok(&message).into_response(),
         Err(UpdateError::NotInstalled) => {
             let message = format!("插件 {name} 未安装");
-            announce_progress(&state, &name, "error", &message);
+            announce_progress(&state, &name, ProgressStatus::Error, &message);
             json_err(StatusCode::NOT_FOUND, &message).into_response()
         }
         Err(UpdateError::Failed(error)) => {
-            announce_progress(&state, &name, "error", &error);
+            announce_progress(&state, &name, ProgressStatus::Error, &error);
             json_err(StatusCode::INTERNAL_SERVER_ERROR, &error).into_response()
         }
     }
@@ -264,9 +262,13 @@ pub(crate) struct BatchUpdateResponse {
 pub(crate) async fn api_plugins_update_all(
     State(state): State<Arc<WebuiState>>,
 ) -> impl IntoResponse {
-    let available_mirrors =
-        get_available_mirrors(&state.mirror_cache, &state.user_selected_mirror, "raw").await;
-    let registry = match fetch_registry_with_mirrors(&available_mirrors).await {
+    let mirror_plan = resolve_mirror_plan(
+        &state.mirror_cache,
+        &state.user_selected_mirror,
+        MirrorKind::Raw,
+    )
+    .await;
+    let registry = match fetch_registry_with_mirrors(&mirror_plan).await {
         Ok(registry) => registry,
         Err(error) => {
             return json_err(StatusCode::BAD_GATEWAY, &format!("获取注册表失败: {error}"))
@@ -332,7 +334,7 @@ pub(crate) async fn api_plugins_update_all(
             announce_progress(
                 &state,
                 name,
-                "error",
+                ProgressStatus::Error,
                 &format!("插件 {name} 更新失败: {message}"),
             );
         }
@@ -352,7 +354,11 @@ pub(crate) async fn api_plugins_update_all(
     announce_progress(
         &state,
         "全部插件",
-        if failed == 0 { "success" } else { "error" },
+        if failed == 0 {
+            ProgressStatus::Success
+        } else {
+            ProgressStatus::Error
+        },
         &message,
     );
 

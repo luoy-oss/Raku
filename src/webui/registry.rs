@@ -16,11 +16,14 @@ pub(crate) async fn api_registry(
     State(state): State<Arc<WebuiState>>,
     Query(q): Query<RegistryQuery>,
 ) -> impl IntoResponse {
-    // 获取可用镜像列表（优先用户选择，否则按延迟排序）
-    let available_mirrors =
-        get_available_mirrors(&state.mirror_cache, &state.user_selected_mirror, "raw").await;
+    let mirror_plan = resolve_mirror_plan(
+        &state.mirror_cache,
+        &state.user_selected_mirror,
+        MirrorKind::Raw,
+    )
+    .await;
 
-    let registry = match fetch_registry_with_mirrors(&available_mirrors).await {
+    let registry = match fetch_registry_with_mirrors(&mirror_plan).await {
         Ok(r) => r,
         Err(e) => {
             return (
@@ -76,20 +79,22 @@ pub(crate) async fn api_registry(
     // 测试版列表同样走镜像并自动选最快来源；限制并发，避免一次把上游打满
     if include_beta {
         use futures_util::stream::StreamExt;
-        let beta_jobs: Vec<(usize, String, Vec<String>)> = available
+        let beta_jobs: Vec<(usize, String, MirrorPlan)> = available
             .iter()
             .enumerate()
-            .map(|(index, item)| (index, item.repo.clone(), available_mirrors.clone()))
+            .map(|(index, item)| (index, item.repo.clone(), mirror_plan.clone()))
             .collect();
         let beta_cache = state.beta_cache.clone();
         let mut results: Vec<(usize, Result<Vec<GitHubRelease>, String>)> =
-            futures_util::stream::iter(beta_jobs.into_iter().map(move |(index, repo, mirrors)| {
-                let cache = beta_cache.clone();
-                async move {
-                    let result = fetch_beta_releases(&cache, &mirrors, &repo).await;
-                    (index, result)
-                }
-            }))
+            futures_util::stream::iter(beta_jobs.into_iter().map(
+                move |(index, repo, mirror_plan)| {
+                    let cache = beta_cache.clone();
+                    async move {
+                        let result = fetch_beta_releases(&cache, &mirror_plan, &repo).await;
+                        (index, result)
+                    }
+                },
+            ))
             .buffer_unordered(4)
             .collect()
             .await;
@@ -119,11 +124,14 @@ pub(crate) async fn api_plugin_beta_releases(
     State(state): State<Arc<WebuiState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    // 获取可用镜像列表（优先用户选择，否则按延迟排序）
-    let available_mirrors =
-        get_available_mirrors(&state.mirror_cache, &state.user_selected_mirror, "raw").await;
+    let mirror_plan = resolve_mirror_plan(
+        &state.mirror_cache,
+        &state.user_selected_mirror,
+        MirrorKind::Raw,
+    )
+    .await;
 
-    let registry = match fetch_registry_with_mirrors(&available_mirrors).await {
+    let registry = match fetch_registry_with_mirrors(&mirror_plan).await {
         Ok(r) => r,
         Err(e) => {
             return json_err(StatusCode::BAD_GATEWAY, &format!("获取注册表失败: {e}"))
@@ -140,7 +148,7 @@ pub(crate) async fn api_plugin_beta_releases(
     };
 
     // 获取测试版信息
-    match fetch_beta_releases(&state.beta_cache, &available_mirrors, &plugin.repo).await {
+    match fetch_beta_releases(&state.beta_cache, &mirror_plan, &plugin.repo).await {
         Ok(releases) => {
             let beta_versions: Vec<BetaVersion> =
                 releases.iter().map(convert_to_beta_version).collect();
@@ -169,7 +177,7 @@ pub(crate) struct InstallQuery {
 pub(crate) async fn resolve_plugin_version(
     state: &WebuiState,
     plugin: &RegistryPlugin,
-    available_mirrors: &[String],
+    mirror_plan: &MirrorPlan,
     requested: Option<&str>,
 ) -> Result<RegistryVersion, String> {
     let Some(wanted) = requested.filter(|version| !version.is_empty()) else {
@@ -188,8 +196,7 @@ pub(crate) async fn resolve_plugin_version(
     }
     // 缓存可能还没预热（刚重启、或没打开过"测试版"开关）：按需拉一次 release 列表。
     // fetch_beta_releases 自带 TTL + ETag，命中缓存时不发请求。
-    if let Ok(releases) =
-        fetch_beta_releases(&state.beta_cache, available_mirrors, &plugin.repo).await
+    if let Ok(releases) = fetch_beta_releases(&state.beta_cache, mirror_plan, &plugin.repo).await
         && let Some(beta) = releases
             .iter()
             .map(convert_to_beta_version)
@@ -227,22 +234,20 @@ pub(crate) async fn fetch_plugin_artifact(
         "https://github.com/{repo}/releases/download/{}/{}",
         version.tag, asset_name
     );
-    let available_mirrors =
-        get_available_mirrors(&state.mirror_cache, &state.user_selected_mirror, "release").await;
-    let download_urls = build_mirrored_urls(
-        &primary_url,
-        &available_mirrors
-            .iter()
-            .map(|mirror| mirror.as_str())
-            .collect::<Vec<_>>(),
-    );
+    let mirror_plan = resolve_mirror_plan(
+        &state.mirror_cache,
+        &state.user_selected_mirror,
+        MirrorKind::Release,
+    )
+    .await;
+    let download_urls = mirror_plan.request_urls(&primary_url);
 
-    let _ = state.progress_tx.send(DownloadProgress {
-        plugin_name: name.to_string(),
-        status: "downloading".to_string(),
-        message: format!("正在下载 {name} v{}...", version.version),
-        progress: Some(0.0),
-    });
+    let _ = state.progress_tx.send(DownloadProgress::operation(
+        name,
+        ProgressStatus::Downloading,
+        format!("正在下载 {name} v{}...", version.version),
+        Some(0.0),
+    ));
 
     let (bytes, _used_url) = download_with_fallback(&download_urls, &state.progress_tx, name)
         .await
@@ -257,9 +262,13 @@ pub(crate) async fn api_plugin_install(
     Path(name): Path<String>,
     Query(q): Query<InstallQuery>,
 ) -> impl IntoResponse {
-    let available_mirrors =
-        get_available_mirrors(&state.mirror_cache, &state.user_selected_mirror, "raw").await;
-    let registry = match fetch_registry_with_mirrors(&available_mirrors).await {
+    let mirror_plan = resolve_mirror_plan(
+        &state.mirror_cache,
+        &state.user_selected_mirror,
+        MirrorKind::Raw,
+    )
+    .await;
+    let registry = match fetch_registry_with_mirrors(&mirror_plan).await {
         Ok(registry) => registry,
         Err(error) => {
             return json_err(StatusCode::BAD_GATEWAY, &format!("获取注册表失败: {error}"));
@@ -269,25 +278,19 @@ pub(crate) async fn api_plugin_install(
         return json_err(StatusCode::NOT_FOUND, &format!("插件 {name} 不在注册表中"));
     };
 
-    let version = match resolve_plugin_version(
-        &state,
-        plugin,
-        &available_mirrors,
-        q.version.as_deref(),
-    )
-    .await
-    {
-        Ok(version) => version,
-        Err(error) => {
-            super::update::announce_progress(&state, &name, "error", &error);
-            return json_err(StatusCode::NOT_FOUND, &error);
-        }
-    };
+    let version =
+        match resolve_plugin_version(&state, plugin, &mirror_plan, q.version.as_deref()).await {
+            Ok(version) => version,
+            Err(error) => {
+                super::update::announce_progress(&state, &name, ProgressStatus::Error, &error);
+                return json_err(StatusCode::NOT_FOUND, &error);
+            }
+        };
     let (asset_name, bytes) =
         match fetch_plugin_artifact(&state, &name, &plugin.repo, &version).await {
             Ok(artifact) => artifact,
             Err(error) => {
-                super::update::announce_progress(&state, &name, "error", &error);
+                super::update::announce_progress(&state, &name, ProgressStatus::Error, &error);
                 return json_err(StatusCode::INTERNAL_SERVER_ERROR, &error);
             }
         };
@@ -302,7 +305,7 @@ pub(crate) async fn api_plugin_install(
         Ok(report) => report,
         Err(error) => {
             let message = format!("卸载旧插件失败: {error}");
-            super::update::announce_progress(&state, &name, "error", &message);
+            super::update::announce_progress(&state, &name, ProgressStatus::Error, &message);
             return json_err(StatusCode::INTERNAL_SERVER_ERROR, &message);
         }
     };
@@ -324,7 +327,7 @@ pub(crate) async fn api_plugin_install(
     let target = match replace_plugin_file(&dir, &asset_name, &bytes, &old_paths) {
         Ok(target) => target,
         Err(error) => {
-            super::update::announce_progress(&state, &name, "error", &error);
+            super::update::announce_progress(&state, &name, ProgressStatus::Error, &error);
             return json_err(StatusCode::INTERNAL_SERVER_ERROR, &error);
         }
     };
@@ -341,12 +344,12 @@ pub(crate) async fn api_plugin_install(
                 "插件 {name} v{} 安装成功并已加载{zombie_note}",
                 version.version
             );
-            let _ = state.progress_tx.send(DownloadProgress {
-                plugin_name: name.clone(),
-                status: "success".to_string(),
-                message: text.clone(),
-                progress: Some(1.0),
-            });
+            let _ = state.progress_tx.send(DownloadProgress::operation(
+                &name,
+                ProgressStatus::Success,
+                text.clone(),
+                Some(1.0),
+            ));
             json_ok(&text)
         }
         Err(error) => {
@@ -355,12 +358,12 @@ pub(crate) async fn api_plugin_install(
                 "插件 {name} v{} 安装成功，但自动加载失败: {error}{zombie_note}",
                 version.version
             );
-            let _ = state.progress_tx.send(DownloadProgress {
-                plugin_name: name.clone(),
-                status: "success".to_string(),
-                message: text.clone(),
-                progress: Some(1.0),
-            });
+            let _ = state.progress_tx.send(DownloadProgress::operation(
+                &name,
+                ProgressStatus::Success,
+                text.clone(),
+                Some(1.0),
+            ));
             json_ok(&text)
         }
     }
@@ -441,6 +444,11 @@ where
     Err(summary)
 }
 
+/// 来源地址的主机名，用于进度文案。
+fn source_host(url: &str) -> &str {
+    url.split('/').nth(2).unwrap_or(url)
+}
+
 /// 从一个来源下载完整字节；流中断或长度不符一律视为失败，由调用方换来源。
 async fn download_source(
     client: reqwest::Client,
@@ -448,7 +456,13 @@ async fn download_source(
     progress_tx: &broadcast::Sender<DownloadProgress>,
     plugin_name: &str,
 ) -> Result<(Vec<u8>, String), String> {
-    let host = url.split('/').nth(2).unwrap_or(url);
+    let _ = progress_tx.send(DownloadProgress::source(
+        plugin_name,
+        url,
+        ProgressStatus::Downloading,
+        "正在连接...",
+        Some(0.0),
+    ));
     let resp = client
         .get(url)
         .header("User-Agent", "luo9-bot")
@@ -459,6 +473,18 @@ async fn download_source(
         return Err(format!("HTTP {} ({url})", resp.status()));
     }
     let total_size = resp.content_length().unwrap_or(0);
+    let connected_message = if total_size > 0 {
+        format!("已连接，共 {:.1} KB", total_size as f64 / 1024.0)
+    } else {
+        "已连接，等待数据".to_string()
+    };
+    let _ = progress_tx.send(DownloadProgress::source(
+        plugin_name,
+        url,
+        ProgressStatus::Downloading,
+        connected_message,
+        Some(0.0),
+    ));
     let mut bytes = Vec::new();
     let mut downloaded: u64 = 0;
     let mut last_report = std::time::Instant::now();
@@ -470,22 +496,25 @@ async fn download_source(
             bytes.extend_from_slice(&data);
             downloaded += data.len() as u64;
             if last_report.elapsed().as_millis() > 200 || downloaded == total_size {
-                let progress = if total_size > 0 {
-                    0.1 + (downloaded as f32 / total_size as f32) * 0.85
+                let (progress, message) = if total_size > 0 {
+                    (
+                        Some((downloaded as f32 / total_size as f32).min(1.0)),
+                        format!(
+                            "已下载 {:.1} / {:.1} KB",
+                            downloaded as f64 / 1024.0,
+                            total_size as f64 / 1024.0
+                        ),
+                    )
                 } else {
-                    0.5
+                    (None, format!("已下载 {:.1} KB", downloaded as f64 / 1024.0))
                 };
-                let _ = progress_tx.send(DownloadProgress {
-                    plugin_name: plugin_name.to_string(),
-                    status: "downloading".to_string(),
-                    message: format!(
-                        "{} 已下载 {:.1} / {:.1} KB",
-                        host,
-                        downloaded as f64 / 1024.0,
-                        total_size as f64 / 1024.0
-                    ),
-                    progress: Some(progress),
-                });
+                let _ = progress_tx.send(DownloadProgress::source(
+                    plugin_name,
+                    url,
+                    ProgressStatus::Downloading,
+                    message,
+                    progress,
+                ));
                 last_report = std::time::Instant::now();
             }
         }
@@ -502,7 +531,7 @@ async fn download_source(
 /// 并行向当前可用来源发起下载，取最先完成且校验通过的结果。
 ///
 /// 每次同时尝试 `MIRROR_RACE_BATCH_SIZE` 个来源（镜像在前、直连兜底），
-/// 全部失败才进入下一批；这样更新不再一直停在只试 GitHub 直连。
+/// 每个来源独立上报进度；全部失败才进入下一批。
 pub(crate) async fn download_with_fallback(
     urls: &[String],
     progress_tx: &broadcast::Sender<DownloadProgress>,
@@ -518,52 +547,50 @@ pub(crate) async fn download_with_fallback(
         .build()
         .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))?;
 
-    let total_batches = urls.chunks(MIRROR_RACE_BATCH_SIZE).len();
     let mut last_err = String::new();
-    for (batch_index, batch) in urls.chunks(MIRROR_RACE_BATCH_SIZE).enumerate() {
-        let hosts: Vec<&str> = batch
-            .iter()
-            .map(|url| url.split('/').nth(2).unwrap_or(url))
-            .collect();
-        let progress = if total_batches > 1 {
-            (batch_index as f32 / total_batches as f32) * 0.2
-        } else {
-            0.0
-        };
-        let _ = progress_tx.send(DownloadProgress {
-            plugin_name: plugin_name.to_string(),
-            status: "downloading".to_string(),
-            message: format!("正在并行尝试来源: {}", hosts.join("、")),
-            progress: Some(progress),
-        });
-
+    for batch in urls.chunks(MIRROR_RACE_BATCH_SIZE) {
         let mut pending = FuturesUnordered::new();
         for url in batch {
             let client = client.clone();
             let url = url.clone();
             let progress_tx = progress_tx.clone();
             let plugin_name = plugin_name.to_string();
-            pending.push(
-                async move { download_source(client, &url, &progress_tx, &plugin_name).await },
-            );
+            pending.push(async move {
+                let result = download_source(client, &url, &progress_tx, &plugin_name).await;
+                (url, result)
+            });
         }
-        while let Some(result) = pending.next().await {
+        while let Some((url, result)) = pending.next().await {
             match result {
-                Ok((bytes, used_url)) => {
-                    let host = used_url.split('/').nth(2).unwrap_or(used_url.as_str());
-                    let _ = progress_tx.send(DownloadProgress {
-                        plugin_name: plugin_name.to_string(),
-                        status: "downloading".to_string(),
-                        message: format!(
+                Ok((bytes, _used_url)) => {
+                    let _ = progress_tx.send(DownloadProgress::source(
+                        plugin_name,
+                        &url,
+                        ProgressStatus::Success,
+                        format!("下载完成 · {:.1} KB", bytes.len() as f64 / 1024.0),
+                        Some(1.0),
+                    ));
+                    let host = source_host(&url);
+                    let _ = progress_tx.send(DownloadProgress::operation(
+                        plugin_name,
+                        ProgressStatus::Downloading,
+                        format!(
                             "下载完成: {:.1} KB（{}）",
                             bytes.len() as f64 / 1024.0,
                             host
                         ),
-                        progress: Some(0.95),
-                    });
-                    return Ok((bytes, used_url));
+                        Some(0.95),
+                    ));
+                    return Ok((bytes, url));
                 }
                 Err(error) => {
+                    let _ = progress_tx.send(DownloadProgress::source(
+                        plugin_name,
+                        &url,
+                        ProgressStatus::Error,
+                        format!("下载失败: {error}"),
+                        None,
+                    ));
                     warn!("来源下载失败: {}", error);
                     last_err = error;
                 }
@@ -583,9 +610,10 @@ pub(crate) fn parse_registry(body: &str) -> Result<Registry, String> {
     serde_json::from_str(body).map_err(|e| format!("解析注册表失败: {e}"))
 }
 
-pub(crate) async fn fetch_registry_with_mirrors(mirrors: &[String]) -> Result<Registry, String> {
-    let mirror_refs: Vec<&str> = mirrors.iter().map(|s| s.as_str()).collect();
-    let urls = build_mirrored_urls(REGISTRY_URL, &mirror_refs);
+pub(crate) async fn fetch_registry_with_mirrors(
+    mirror_plan: &MirrorPlan,
+) -> Result<Registry, String> {
+    let urls = mirror_plan.request_urls(REGISTRY_URL);
     fetch_validated_with_fallback(&urls, "注册表", parse_registry).await
 }
 
@@ -598,7 +626,7 @@ pub(crate) const BETA_CACHE_TTL_SECS: u64 = 86400; // 24 小时（减少 API 请
 /// 就用谁，不再固定直连 GitHub。缓存 TTL 与 ETag 语义保持不变。
 pub(crate) async fn fetch_beta_releases(
     cache: &Arc<RwLock<HashMap<String, BetaCacheEntry>>>,
-    available_mirrors: &[String],
+    mirror_plan: &MirrorPlan,
     repo: &str,
 ) -> Result<Vec<GitHubRelease>, String> {
     // 1. 检查缓存
@@ -617,8 +645,7 @@ pub(crate) async fn fetch_beta_releases(
 
     // 2. 并行请求镜像与直连，取最先成功的可用响应
     let original_url = format!("https://api.github.com/repos/{}/releases", repo);
-    let mirror_refs: Vec<&str> = available_mirrors.iter().map(|s| s.as_str()).collect();
-    let urls = build_mirrored_urls(&original_url, &mirror_refs);
+    let urls = mirror_plan.request_urls(&original_url);
     info!(
         "正在获取测试版信息: {}（并行尝试 {} 个来源）",
         original_url,

@@ -8,11 +8,15 @@ use super::update::*;
 use super::*;
 use std::collections::HashSet;
 
-// ── build_mirrored_urls ──────────────────────────────────────
+// ── MirrorPlan ──────────────────────────────────────────────
+
+fn auto_plan(mirrors: &[&str]) -> MirrorPlan {
+    MirrorPlan::Auto(mirrors.iter().map(|mirror| (*mirror).to_string()).collect())
+}
 
 #[test]
-fn test_build_mirrored_urls_registry() {
-    let urls = build_mirrored_urls(REGISTRY_URL, GITHUB_RAW_MIRRORS);
+fn test_auto_mirror_plan_registry() {
+    let urls = auto_plan(GITHUB_RAW_MIRRORS).request_urls(REGISTRY_URL);
     // 镜像优先（每个镜像 = 前缀 + 完整原始地址），原始直连在最后兜底
     assert_eq!(urls.len(), 1 + GITHUB_RAW_MIRRORS.len());
     for (mirror, url) in GITHUB_RAW_MIRRORS
@@ -29,9 +33,9 @@ fn test_build_mirrored_urls_registry() {
 }
 
 #[test]
-fn test_build_mirrored_urls_release() {
+fn test_auto_mirror_plan_release() {
     let primary = "https://github.com/luo9-bot/plugin/releases/download/v1.0/plugin.dll";
-    let urls = build_mirrored_urls(primary, GITHUB_RELEASE_MIRRORS);
+    let urls = auto_plan(GITHUB_RELEASE_MIRRORS).request_urls(primary);
     assert_eq!(urls.len(), 1 + GITHUB_RELEASE_MIRRORS.len());
     for (mirror, url) in GITHUB_RELEASE_MIRRORS
         .iter()
@@ -44,10 +48,17 @@ fn test_build_mirrored_urls_release() {
 }
 
 #[test]
-fn test_build_mirrored_urls_empty_mirrors() {
-    let urls = build_mirrored_urls("https://example.com/file.json", &[]);
-    assert_eq!(urls.len(), 1);
-    assert_eq!(urls[0], "https://example.com/file.json");
+fn test_auto_mirror_plan_without_mirrors_uses_direct() {
+    let urls = MirrorPlan::Auto(Vec::new()).request_urls("https://example.com/file.json");
+    assert_eq!(urls, vec!["https://example.com/file.json"]);
+}
+
+#[test]
+fn test_manual_mirror_plan_never_falls_back_to_direct() {
+    let primary = "https://github.com/luo9-bot/plugin/releases/download/v1.0/plugin.dll";
+    let urls = MirrorPlan::Manual("https://ghproxy.example/".to_string()).request_urls(primary);
+    assert_eq!(urls, vec![format!("https://ghproxy.example/{primary}")]);
+    assert!(!urls.iter().any(|url| url == primary));
 }
 
 // ── detect_platform ──────────────────────────────────────────
@@ -259,10 +270,10 @@ async fn available_mirrors_fall_back_when_cache_is_empty() {
     })));
     let selected = Arc::new(RwLock::new(None));
 
-    let raw = get_available_mirrors(&cache, &selected, "raw").await;
-    let release = get_available_mirrors(&cache, &selected, "release").await;
-    assert_eq!(raw.len(), GITHUB_RAW_MIRRORS.len());
-    assert_eq!(release.len(), GITHUB_RELEASE_MIRRORS.len());
+    let raw = resolve_mirror_plan(&cache, &selected, MirrorKind::Raw).await;
+    let release = resolve_mirror_plan(&cache, &selected, MirrorKind::Release).await;
+    assert_eq!(raw, auto_plan(GITHUB_RAW_MIRRORS));
+    assert_eq!(release, auto_plan(GITHUB_RELEASE_MIRRORS));
 }
 
 #[tokio::test]
@@ -285,8 +296,35 @@ async fn available_mirrors_prefers_cached_latency_order() {
     })));
     let selected = Arc::new(RwLock::new(None));
 
-    let raw = get_available_mirrors(&cache, &selected, "raw").await;
-    assert_eq!(raw, vec!["https://fast/", "https://slow/"]);
+    let raw = resolve_mirror_plan(&cache, &selected, MirrorKind::Raw).await;
+    assert_eq!(
+        raw,
+        MirrorPlan::Auto(vec![
+            "https://fast/".to_string(),
+            "https://slow/".to_string()
+        ])
+    );
+}
+
+#[tokio::test]
+async fn manual_mirror_plan_overrides_cache_and_only_uses_selected_mirror() {
+    let cache = Arc::new(RwLock::new(Some(MirrorCache {
+        raw_mirrors: vec![MirrorStatus {
+            url: "https://fast/".to_string(),
+            latency_ms: 10,
+            available: true,
+        }],
+        release_mirrors: Vec::new(),
+        last_check: std::time::Instant::now(),
+    })));
+    let selected = Arc::new(RwLock::new(Some("https://manual/".to_string())));
+
+    let plan = resolve_mirror_plan(&cache, &selected, MirrorKind::Raw).await;
+    assert_eq!(plan, MirrorPlan::Manual("https://manual/".to_string()));
+    assert_eq!(
+        plan.request_urls(REGISTRY_URL),
+        vec![format!("https://manual/{REGISTRY_URL}")]
+    );
 }
 
 #[test]
@@ -363,19 +401,68 @@ async fn download_with_fallback_races_sources_and_uses_fastest() {
 }
 
 #[tokio::test]
+async fn download_with_fallback_reports_progress_for_each_source() {
+    let (slow, slow_handle) = spawn_http_server("slow", 300).await;
+    let (fast, fast_handle) = spawn_http_server("fast", 0).await;
+    let (tx, mut rx) = broadcast::channel(64);
+    let (bytes, used) = download_with_fallback(&[slow.clone(), fast.clone()], &tx, "test")
+        .await
+        .unwrap();
+    assert_eq!(bytes, b"fast");
+    assert_eq!(used, fast);
+
+    let mut events = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        events.push(event);
+    }
+    assert!(
+        events
+            .iter()
+            .any(|event| event.source.as_deref() == Some(slow.as_str())),
+        "慢来源也必须上报独立进度"
+    );
+    assert!(events.iter().any(|event| {
+        event.source.as_deref() == Some(fast.as_str()) && event.status == ProgressStatus::Success
+    }));
+    assert!(events.iter().any(|event| {
+        event.source.is_none()
+            && event.status == ProgressStatus::Downloading
+            && event.message.contains("下载完成")
+    }));
+
+    slow_handle.abort();
+    fast_handle.await.unwrap();
+}
+
+#[test]
+fn download_progress_serializes_typed_status_and_source() {
+    let event = DownloadProgress::source(
+        "demo",
+        "https://mirror.example/",
+        ProgressStatus::Downloading,
+        "已下载 1.0 / 2.0 KB",
+        Some(0.5),
+    );
+    let value = serde_json::to_value(&event).unwrap();
+    assert_eq!(value["status"], "downloading");
+    assert_eq!(value["source"], "https://mirror.example/");
+    assert_eq!(value["plugin_name"], "demo");
+}
+
+#[tokio::test]
 async fn fetch_beta_releases_uses_mirrored_api_and_caches() {
     let body = r#"[{"tag_name":"v1.2.3-beta.1","name":"beta","prerelease":true,"draft":false,"published_at":"2026-01-01T00:00:00Z","assets":[{"name":"demo.dll","browser_download_url":"https://example.invalid/demo.dll","size":1}]}]"#;
     let (base, handle) = spawn_http_server(body, 0).await;
     let cache = Arc::new(RwLock::new(HashMap::new()));
-    let mirrors = vec![format!("{base}/")];
-    let releases = fetch_beta_releases(&cache, &mirrors, "luo9-bot/demo")
+    let mirror_plan = MirrorPlan::Auto(vec![format!("{base}/")]);
+    let releases = fetch_beta_releases(&cache, &mirror_plan, "luo9-bot/demo")
         .await
         .unwrap();
     assert_eq!(releases.len(), 1);
     assert_eq!(releases[0].tag_name, "v1.2.3-beta.1");
 
     // 第二次命中缓存，不再向任何来源发请求
-    let cached = fetch_beta_releases(&cache, &mirrors, "luo9-bot/demo")
+    let cached = fetch_beta_releases(&cache, &mirror_plan, "luo9-bot/demo")
         .await
         .unwrap();
     assert_eq!(cached.len(), 1);
