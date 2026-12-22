@@ -213,3 +213,28 @@ impl Notice {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// NapCat 的消息号是有符号整数。`message_id` 字段是无符号的，负数只能表现为
+    /// 缺失；插件要靠随通知一起转发的 `raw_event` 才能拿到原始（负）消息号，
+    /// 这是插件追踪撤回所依赖的约定，改动前先看有没有插件在读它。
+    #[test]
+    fn negative_message_id_is_only_recoverable_from_raw_event() {
+        let notice = Notice::new(json!({
+            "post_type": "notice", "notice_type": "group_recall",
+            "group_id": 20001, "user_id": 10001, "operator_id": 10002,
+            "message_id": -2147001,
+        }));
+        assert_eq!(notice.message_id, None);
+        assert_eq!(notice.raw_event["message_id"], -2147001);
+        let wire = serde_json::to_value(&notice).unwrap();
+        assert_eq!(wire["raw_event"]["message_id"], -2147001);
+
+        let positive = Notice::new(json!({"notice_type": "group_recall", "message_id": 7}));
+        assert_eq!(positive.message_id, Some(7));
+    }
+}
