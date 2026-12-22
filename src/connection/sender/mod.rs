@@ -306,6 +306,55 @@ mod tests {
     use super::*;
     use tokio::net::TcpListener;
     use tokio_tungstenite::accept_async;
+    /// 插件的引用回复是 `[CQ:reply,id=..]` 加正文的 CQ 字符串（SDK 的
+    /// `send_group_msg_reply` 即如此拼）；宿主必须原样交给 NapCat，不得改写、
+    /// 转成别的类型或丢掉负号——NapCat 的消息号是有符号整数。
+    #[tokio::test]
+    async fn quote_reply_cq_string_reaches_napcat_verbatim_including_negative_ids() {
+        use luo9_sdk::send::SendAction;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let mut ws = accept_async(listener.accept().await.unwrap().0)
+                .await
+                .unwrap();
+            let mut frames = Vec::new();
+            for _ in 0..3 {
+                let Message::Text(text) = ws.next().await.unwrap().unwrap() else {
+                    panic!("应收到文本帧")
+                };
+                let frame: Value = serde_json::from_str(&text).unwrap();
+                let reply = json!({"status":"ok","retcode":0,"data":{"message_id":-99},"echo":frame["echo"]});
+                ws.send(Message::Text(reply.to_string().into())).await.unwrap();
+                frames.push(frame);
+            }
+            frames
+        });
+        let sender = Sender::connect("127.0.0.1", port, 3, "").await.unwrap();
+        for message in [
+            "[CQ:reply,id=-2147001]好呀",
+            "[CQ:reply,id=42]好呀",
+            "[CQ:reply,id=-7]先这样&#91;吧&#93;",
+        ] {
+            let action = SendAction::SendGroupMsg {
+                group_id: 123,
+                message: message.to_string(),
+            };
+            let response = sender.execute_action(&action).await.unwrap();
+            assert_eq!(response["data"]["message_id"], -99);
+        }
+        let frames = server.await.unwrap();
+        for (frame, expected) in frames.iter().zip([
+            "[CQ:reply,id=-2147001]好呀",
+            "[CQ:reply,id=42]好呀",
+            "[CQ:reply,id=-7]先这样&#91;吧&#93;",
+        ]) {
+            assert_eq!(frame["action"], "send_group_msg");
+            assert_eq!(frame["params"]["group_id"], 123);
+            assert_eq!(frame["params"]["message"], expected);
+        }
+    }
+
     #[tokio::test]
     async fn concurrent_requests_match_echo_amid_events_and_out_of_order_responses() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
