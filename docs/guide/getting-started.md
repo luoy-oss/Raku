@@ -2,7 +2,7 @@
 
 ## 你需要准备什么
 
-- **Rust 工具链**：1.75+，没有的话用 [rustup](https://rustup.rs/) 装一个
+- **Rust 工具链**：1.85+（项目使用 edition 2024），没有的话用 [rustup](https://rustup.rs/) 装一个
 - **Napcat**：已经装好并登录了 QQ，开启了 OneBot v11 协议
 - **操作系统**：Windows 10+ 或 Linux
 
@@ -20,6 +20,8 @@ cd luo9_bot
 ```bash
 cp config/example.toml config/default.toml
 ```
+
+洛玖按 `LUO9_CONFIG` → `~/.luo9/config/default.toml` → `config/default.toml` 的顺序找配置文件，在仓库根目录运行时读到的就是刚复制的 `config/default.toml`。
 
 编辑 `config/default.toml`，把 Napcat 的连接信息填上：
 
@@ -41,7 +43,8 @@ auto_load = true
 
 [webui]
 enabled = true
-host = "0.0.0.0"
+# 示例用 127.0.0.1（仅本机可访问）；省略本字段时代码缺省 0.0.0.0（所有网卡）
+host = "127.0.0.1"
 port = 27080
 token = ""
 ```
@@ -59,14 +62,21 @@ cargo run
 看到类似这样的日志，说明跑起来了：
 
 ```
-INFO  luo9_bot 启动中...
-INFO  WebSocket 接收器已连接: ws://127.0.0.1:7000
+INFO  正在初始化应用...
+INFO  开始初始化应用...
+INFO  ✓ Napcat API 连接成功
+INFO  正在初始化插件系统...
+INFO  成功加载 0 个插件，0 个文件未能加载
 INFO  插件系统初始化完成
+INFO  应用初始化完成
 INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
-INFO  luo9_bot 已就绪
+INFO  启动 Napcat Bridge...
+INFO  NapCat 反向 WS 接收器已启动 port=7000
+INFO  ✓ Napcat API 连接正常
+INFO  应用已启动，等待消息...
 ```
 
-日志里的 WebUI 地址复制到浏览器打开，就能看到管理界面了。
+日志里的 WebUI 地址复制到浏览器打开，就能看到管理界面了（日志按配置里的 `webui.host` 原样打印；示例配置监听 `127.0.0.1`，所以示例日志就是 `http://127.0.0.1:27080?...`。省略 `[webui].host` 时代码缺省 `0.0.0.0`（所有网卡），日志会打印 `http://0.0.0.0:27080?...`，本机访问请把地址里的 `0.0.0.0` 换成 `127.0.0.1`；端口被占用会自动 +1，实际地址以日志为准）。
 
 ## 装个插件试试
 

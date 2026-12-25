@@ -42,7 +42,7 @@ API 连接使用单个后台读任务，按唯一 `echo` 分派响应，并将�
 
 ```toml
 [napcat]
-event_source = "forward"
+event_source = "reverse"
 ws_server_host = "127.0.0.1"
 ws_server_port = 3000
 timeout_seconds = 10

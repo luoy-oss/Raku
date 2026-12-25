@@ -24,7 +24,7 @@
 
 3. `auto_load = false` 时只加载 `[[plugins.plugins]]` 里列过名字的插件，其余跳过。
 4. 为每个插件在 `luo9_message`、`luo9_notice`、`luo9_meta_event`、`luo9_request`、`luo9_task`、`luo9_send` 上各建一个 subscriber。
-5. 把预分配的 subscriber ID 交给运行时，然后在独立线程里调用插件的 `plugin_main()`。
+5. 把预分配的 subscriber ID 交给运行时，然后在独立线程里调用插件的 `plugin_main()`。Native、Python、QuickJS 运行时都使用这些预分配 ID；**Java 运行时目前是例外**：`jvm.rs` 里的 `run_jvm_plugin` 还没有把预分配 ID 注入插件（见 `PLUGIN_GUIDE.md`），Java 插件自行 `subscribe` 拿到的是新订阅，收不到宿主按预分配 ID 定向推送的消息。
 
 原生插件的入口是导出的 `plugin_main` 符号，Python 是模块里的 `plugin_main()`，Java 是主类 `com.luo9.plugin.PluginMain` 的静态方法，JavaScript 是全局 `plugin_main()`。
 
@@ -46,7 +46,7 @@
 
 这个机制让你可以做"消息拦截器"——比如一个安全插件，检查消息内容，觉得有问题就阻断，后面的插件就看不到了。
 
-定向推送用的是宿主预分配的 subscriber ID，所以插件代码什么都不用改：正常 `subscribe`、正常 `pop` 即可，SDK 会拿到那个预分配 ID。
+定向推送用的是宿主预分配的 subscriber ID，所以插件代码什么都不用改：正常 `subscribe`、正常 `pop` 即可，SDK 会拿到那个预分配 ID。Java 运行时目前还没接上这条链路，见上文说明。
 
 ## 插件怎么回复
 

@@ -19,7 +19,7 @@
   "plugin_count": 5,
   "plugins": [],
   "plugin_dir": "plugins",
-  "bot_version": "0.1.0-beta.16",
+  "bot_version": "0.1.0-beta.24",
   "webui_version": "1.0.0",
   "ws_connected": true
 }
@@ -167,9 +167,11 @@ data: {"plugin_name":"example","status":"success","message":"安装成功","prog
 
 ### PUT /api/mirrors/select
 
-手动指定镜像。请求体：`{"mirror": "https://ghproxy.cc/", "mirror_type": "raw"}`；
-`mirror_type` 取 `raw`（注册表读取）或 `release`（插件下载）。
-传空字符串表示清除手动选择，恢复按延迟自动挑选。
+手动指定镜像。请求体固定为 `{"mirror": "https://ghproxy.cc/", "mirror_type": "raw"}`：
+
+- `mirror_type` 取 `raw`（注册表读取）或 `release`（插件下载），字段必须提供；
+- `mirror` 必须在该类型的允许镜像列表中，否则返回 400；
+- `mirror` 传空字符串表示清除手动选择、恢复按延迟自动挑选；清除时 `mirror_type` 字段仍必须出现在请求体中（此时不校验其取值，缺字段的请求体会在 JSON 反序列化阶段被拒绝）。
 
 ### GET /api/logs
 

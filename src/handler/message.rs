@@ -7,8 +7,6 @@ use crate::plugin::dispatch_message;
 use tracing::warn;
 
 pub fn handle_message(message: Message) -> Result<()> {
-    println!("message: {:?}", message);
-
     match message.message_type {
         MsgType::Private | MsgType::Group => {
             if message.message_type == MsgType::Group && message.group_id.is_none() {

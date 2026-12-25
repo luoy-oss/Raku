@@ -2,6 +2,17 @@
 
 use super::*;
 
+/// 请求 GitHub / 镜像时统一使用的 User-Agent。
+pub(crate) const USER_AGENT: &str = "luo9-bot";
+
+/// 构建带总超时的 HTTP 客户端（区别于下载客户端的建连 / 读取超时）。
+pub(crate) fn http_client(timeout: std::time::Duration) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .build()
+        .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))
+}
+
 /// GitHub Raw 镜像前缀列表（用于 raw.githubusercontent.com 访问）
 /// 格式：代理服务器地址 + "/"，拼接时会自动组合完整 URL
 pub(crate) const GITHUB_RAW_MIRRORS: &[&str] = &[
@@ -133,13 +144,10 @@ impl MirrorPlan {
 pub(crate) async fn check_mirrors_health(cache: &Arc<RwLock<Option<MirrorCache>>>) {
     info!("开始镜像健康检查...");
 
-    let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(HTTP_TIMEOUT_SECS))
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            warn!("创建 HTTP 客户端失败: {e}");
+    let client = match http_client(std::time::Duration::from_secs(HTTP_TIMEOUT_SECS)) {
+        Ok(client) => client,
+        Err(error) => {
+            warn!("{error}");
             return;
         }
     };
@@ -208,7 +216,7 @@ async fn probe_mirrors(
             let start = std::time::Instant::now();
             let available = match client
                 .get(&url)
-                .header("User-Agent", "luo9-bot")
+                .header("User-Agent", USER_AGENT)
                 .send()
                 .await
             {

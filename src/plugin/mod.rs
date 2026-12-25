@@ -11,6 +11,7 @@ pub mod native_runtime;
 pub mod runtime;
 pub mod sender;
 pub mod task;
+mod task_cron;
 pub mod version;
 pub mod watchdog;
 
@@ -192,23 +193,6 @@ pub fn dispatch_notice(notice: Notice) {
 /// 分发请求（使用优先级分发）
 pub fn dispatch_request(request: Request) {
     priority_dispatch_request(request);
-}
-
-/// 启用插件（运行时热加载）
-pub async fn enable_plugin(
-    name: &str,
-    path: &std::path::Path,
-    config_entries: &[crate::config::PluginEntry],
-) -> Result<String, String> {
-    PluginLifecycle::lock()
-        .await
-        .enable(name, path, config_entries)
-        .await
-}
-
-/// 禁用插件（等待线程退出时不持有管理器锁）
-pub async fn disable_plugin(name: &str) -> Result<String, String> {
-    PluginLifecycle::lock().await.disable(name).await
 }
 
 /// 热重载插件（禁用后重新加载）

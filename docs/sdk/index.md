@@ -4,11 +4,14 @@
 
 | 语言 | 状态 | 说明 |
 |---|---|---|
-| [Rust](/sdk/rust/) | ✅ 完整支持 | 官方 SDK，文档完善 |
-| [C++](/sdk/cpp/) | 🔜 SDK 开发中 | 宿主用原生 DLL/SO 运行时加载，SDK 文档编写中 |
-| [Python](/sdk/python/) | 🔜 SDK 开发中 | 宿主已有 `python-plugin` 运行时（pyo3 嵌入 CPython），SDK 文档编写中 |
-| Java / Kotlin | 🔜 SDK 开发中 | 宿主已有 `java-plugin` 运行时（jni 嵌入 JVM），入口是 `com.luo9.plugin.PluginMain` |
-| JavaScript | 🔜 SDK 开发中 | 宿主已有 `quickjs-plugin` 运行时（rquickjs 嵌入 QuickJS），入口是全局 `plugin_main()` |
+| [Rust](/sdk/rust/) | ✅ 已完成 | 官方 SDK，文档完善 |
+| [C++](/sdk/cpp/) | ✅ 已完成 | 宿主用原生 DLL/SO 运行时加载，SDK 已发布（`luo9_sdk_cpp`），文档持续补充中 |
+| [Python](/sdk/python/) | 🚧 开发中 | 宿主已有 `python-plugin` 运行时（pyo3 嵌入 CPython），SDK 文档编写中 |
+| Java | 🚧 开发中 | 宿主已有 `java-plugin` 运行时（jni 嵌入 JVM），入口是 `com.luo9.plugin.PluginMain` |
+| Kotlin | 🚧 开发中 | 与 Java 共用 JVM 运行时，入口是 `com.luo9.plugin.PluginMain` |
+| Go | 🚧 开发中 | 走原生 DLL/SO 运行时，官方 SDK 仓库 `luo9_sdk_go` 尚在开发 |
+
+> 状态口径与仓库 README 的「插件开发 SDK」表一致。宿主还内置 `quickjs-plugin` 运行时，可直接运行 JavaScript 插件（入口为全局 `plugin_main()`）；官方 SDK 仓库列表暂未为 JavaScript 单列条目。
 
 ## 整体结构
 

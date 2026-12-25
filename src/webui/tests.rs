@@ -887,3 +887,49 @@ fn scan_plugins_ignores_directories() {
     assert_eq!(plugins[0].name, "real");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ── announce_progress / HTTP 客户端 ──────────────────────────
+
+fn test_state(progress_tx: broadcast::Sender<DownloadProgress>) -> WebuiState {
+    WebuiState {
+        plugin_dir: String::new(),
+        start_timestamp: 0,
+        token: String::new(),
+        progress_tx,
+        mirror_cache: Arc::new(RwLock::new(None)),
+        user_selected_mirror: Arc::new(RwLock::new(None)),
+        beta_cache: Arc::new(RwLock::new(HashMap::new())),
+        download_ranking: Arc::new(RwLock::new(DownloadRanking::default())),
+    }
+}
+
+/// 统一进度入口必须保留调用方给的进度值，并且操作事件不带 source。
+#[test]
+fn announce_progress_emits_operation_event_with_requested_progress() {
+    let (progress_tx, mut progress_rx) = broadcast::channel(8);
+    let state = test_state(progress_tx);
+
+    announce_progress(
+        &state,
+        "demo",
+        ProgressStatus::Downloading,
+        "正在下载 demo",
+        Some(0.0),
+    );
+
+    let event = progress_rx.try_recv().expect("应收到进度事件");
+    assert_eq!(event.plugin_name, "demo");
+    assert_eq!(event.status, ProgressStatus::Downloading);
+    assert_eq!(event.message, "正在下载 demo");
+    assert_eq!(event.progress, Some(0.0));
+    assert!(event.source.is_none(), "operation 事件不应带来源");
+}
+
+#[test]
+fn http_client_uses_shared_user_agent() {
+    assert_eq!(USER_AGENT, "luo9-bot");
+    assert!(
+        http_client(std::time::Duration::from_secs(1)).is_ok(),
+        "共享 HTTP 客户端应可构造"
+    );
+}

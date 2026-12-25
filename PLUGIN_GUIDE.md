@@ -41,7 +41,7 @@ plugins/
 - 原生插件：去掉 `.dll`/`.so`，再去掉开头的 `lib`。`libmy_native.so` 的插件名是 `my_native`。
 - 嵌入式插件：去掉扩展名。`my_python.py` 的插件名是 `my_python`。
 
-宿主为每个插件在 `luo9_message`、`luo9_notice`、`luo9_meta_event`、`luo9_request`、`luo9_task`、`luo9_send` 上各建一个 subscriber，再把 ID 交给运行时。插件调用 `Bus::topic(...).subscribe()` 时拿到的就是这些预分配 ID，不需要自己新建订阅。
+宿主为每个插件在 `luo9_message`、`luo9_notice`、`luo9_meta_event`、`luo9_request`、`luo9_task`、`luo9_send` 上各建一个 subscriber，再把 ID 交给运行时。插件调用 `Bus::topic(...).subscribe()` 时拿到的就是这些预分配 ID，不需要自己新建订阅。**例外：预分配 subscriber ID 目前只真正注入 Python 与 QuickJS 运行时**；Java 运行时（`src/plugin/embedded/jvm.rs` 中 `run_jvm_plugin` 的参数 `_subscriber_ids` 未使用）目前不使用预分配 ID，Java 插件自行 `subscribe` 得到的是新订阅，收不到宿主按预分配 ID 定向推送的消息（见第 3 节「Java / Kotlin 插件」）。
 
 ---
 
@@ -209,7 +209,7 @@ jar cf my_java.jar -C build/classes .
 - 类名必须完全匹配 `com.luo9.plugin.PluginMain`，示例里的类名不是随便起的；找不到主类时日志会写「找不到插件主类」。
 - Kotlin 用 `@JvmStatic fun plugin_main()`，类名与包名同样必须是 `com.luo9.plugin.PluginMain`。
 - 一个进程只能有一个 JVM。宿主目前为每个 Java 插件单独创建 JVM，实际部署时建议先只加载一个 Java 插件。
-- 宿主预分配的 subscriber ID 目前只注入 Python 和 QuickJS 运行时，Java 这条链路还在完善：Java 插件自行 `subscribe` 拿到的是新订阅，收不到宿主按预分配 ID 定向推送的消息。写 Java 插件前请先确认这一点。
+- 宿主预分配的 subscriber ID 目前只真正注入 Python 和 QuickJS 运行时；Java 运行时（`src/plugin/embedded/jvm.rs` 中 `run_jvm_plugin` 的参数 `_subscriber_ids` 未使用）不使用预分配 ID：Java 插件自行 `subscribe` 拿到的是新订阅，收不到宿主按预分配 ID 定向推送的消息。写 Java 插件前请先确认这一点。
 
 ---
 
@@ -434,7 +434,7 @@ Cron 是 6 字段格式：`秒 分 时 日 月 周`，支持 `* ? - , / L W #`�
 
 ## WebUI 管理
 
-WebUI 默认在 `http://127.0.0.1:27080?token=xxxxx`，插件页支持：
+WebUI 访问地址以启动日志为准（示例配置 `host = "127.0.0.1"`，地址是 `http://127.0.0.1:27080?token=xxxxx`，仅本机可访问；省略 `[webui].host` 时代码缺省 `0.0.0.0`（所有网卡），日志会打印 `http://0.0.0.0:27080?...`），插件页支持：
 
 - 查看已安装插件、运行状态、优先级、阻断开关
 - 运行状态徽章区分「运行中 / ⓘ 加载失败 / ⚠ 未运行 / 已停止」：「ⓘ 加载失败」会就地写明原因（缺 `plugin_main`、feature 未启用、白名单未列、初始化失败），「⚠ 未运行」表示文件还在但线程已退出，两者都可点「重载」恢复

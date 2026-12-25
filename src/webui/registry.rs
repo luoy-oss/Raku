@@ -16,19 +16,12 @@ pub(crate) async fn api_registry(
     State(state): State<Arc<WebuiState>>,
     Query(q): Query<RegistryQuery>,
 ) -> impl IntoResponse {
-    let mirror_plan = resolve_mirror_plan(
-        &state.mirror_cache,
-        &state.user_selected_mirror,
-        MirrorKind::Raw,
-    )
-    .await;
-
-    let registry = match fetch_registry_with_mirrors(&mirror_plan).await {
+    let registry = match fetch_registry_for_state(&state).await {
         Ok(r) => r,
         Err(e) => {
             return (
                 StatusCode::BAD_GATEWAY,
-                Json(serde_json::json!({"ok": false, "message": format!("获取注册表失败: {e}")})),
+                Json(serde_json::json!({"ok": false, "message": e})),
             )
                 .into_response();
         }
@@ -78,6 +71,7 @@ pub(crate) async fn api_registry(
 
     // 测试版列表同样走镜像并自动选最快来源；限制并发，避免一次把上游打满
     if include_beta {
+        let mirror_plan = raw_mirror_plan_for_state(&state).await;
         use futures_util::stream::StreamExt;
         let beta_jobs: Vec<(usize, String, MirrorPlan)> = available
             .iter()
@@ -124,18 +118,10 @@ pub(crate) async fn api_plugin_beta_releases(
     State(state): State<Arc<WebuiState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    let mirror_plan = resolve_mirror_plan(
-        &state.mirror_cache,
-        &state.user_selected_mirror,
-        MirrorKind::Raw,
-    )
-    .await;
-
-    let registry = match fetch_registry_with_mirrors(&mirror_plan).await {
+    let registry = match fetch_registry_for_state(&state).await {
         Ok(r) => r,
         Err(e) => {
-            return json_err(StatusCode::BAD_GATEWAY, &format!("获取注册表失败: {e}"))
-                .into_response();
+            return json_err(StatusCode::BAD_GATEWAY, &e).into_response();
         }
     };
 
@@ -148,6 +134,7 @@ pub(crate) async fn api_plugin_beta_releases(
     };
 
     // 获取测试版信息
+    let mirror_plan = raw_mirror_plan_for_state(&state).await;
     match fetch_beta_releases(&state.beta_cache, &mirror_plan, &plugin.repo).await {
         Ok(releases) => {
             let beta_versions: Vec<BetaVersion> =
@@ -242,12 +229,13 @@ pub(crate) async fn fetch_plugin_artifact(
     .await;
     let download_urls = mirror_plan.request_urls(&primary_url);
 
-    let _ = state.progress_tx.send(DownloadProgress::operation(
+    super::update::announce_progress(
+        &state,
         name,
         ProgressStatus::Downloading,
-        format!("正在下载 {name} v{}...", version.version),
+        &format!("正在下载 {name} v{}...", version.version),
         Some(0.0),
-    ));
+    );
 
     let (bytes, _used_url) = download_with_ranking(
         &download_urls,
@@ -267,27 +255,28 @@ pub(crate) async fn api_plugin_install(
     Path(name): Path<String>,
     Query(q): Query<InstallQuery>,
 ) -> impl IntoResponse {
-    let mirror_plan = resolve_mirror_plan(
-        &state.mirror_cache,
-        &state.user_selected_mirror,
-        MirrorKind::Raw,
-    )
-    .await;
-    let registry = match fetch_registry_with_mirrors(&mirror_plan).await {
+    let registry = match fetch_registry_for_state(&state).await {
         Ok(registry) => registry,
         Err(error) => {
-            return json_err(StatusCode::BAD_GATEWAY, &format!("获取注册表失败: {error}"));
+            return json_err(StatusCode::BAD_GATEWAY, &error);
         }
     };
     let Some(plugin) = registry.plugins.get(&name) else {
         return json_err(StatusCode::NOT_FOUND, &format!("插件 {name} 不在注册表中"));
     };
 
+    let mirror_plan = raw_mirror_plan_for_state(&state).await;
     let version =
         match resolve_plugin_version(&state, plugin, &mirror_plan, q.version.as_deref()).await {
             Ok(version) => version,
             Err(error) => {
-                super::update::announce_progress(&state, &name, ProgressStatus::Error, &error);
+                super::update::announce_progress(
+                    &state,
+                    &name,
+                    ProgressStatus::Error,
+                    &error,
+                    Some(1.0),
+                );
                 return json_err(StatusCode::NOT_FOUND, &error);
             }
         };
@@ -295,81 +284,50 @@ pub(crate) async fn api_plugin_install(
         match fetch_plugin_artifact(&state, &name, &plugin.repo, &version).await {
             Ok(artifact) => artifact,
             Err(error) => {
-                super::update::announce_progress(&state, &name, ProgressStatus::Error, &error);
+                super::update::announce_progress(
+                    &state,
+                    &name,
+                    ProgressStatus::Error,
+                    &error,
+                    Some(1.0),
+                );
                 return json_err(StatusCode::INTERNAL_SERVER_ERROR, &error);
             }
         };
 
-    let dir = PathBuf::from(&state.plugin_dir);
-
     // 从停止等待到重新加载之间持有生命周期事务锁，避免与更新/删除交叉
     let lifecycle = crate::plugin::PluginLifecycle::lock().await;
-
-    // 替换任何旧文件前先强制停止运行实例；等待在管理器锁之外，旧线程不退出也继续安装
-    let stop_report = match lifecycle.stop_for_replace(&name).await {
-        Ok(report) => report,
-        Err(error) => {
-            let message = format!("卸载旧插件失败: {error}");
-            super::update::announce_progress(&state, &name, ProgressStatus::Error, &message);
-            return json_err(StatusCode::INTERNAL_SERVER_ERROR, &message);
-        }
-    };
-    let old_thread_running = !stop_report.exited;
-    if old_thread_running {
-        warn!("{}；继续替换插件文件并加载新实例", stop_report.message);
-    } else {
-        info!("{}", stop_report.message);
-    }
-    let zombie_note = if old_thread_running {
-        "（旧实例线程未在 5 秒内退出，已在后台收尾；建议重启宿主清理）"
-    } else {
-        ""
-    };
-
-    let enabled = find_enabled_file(&dir, &name);
-    let disabled = find_disabled_file(&dir, &name);
-    let old_paths: Vec<PathBuf> = enabled.into_iter().chain(disabled).collect();
-    let target = match replace_plugin_file(&dir, &asset_name, &bytes, &old_paths) {
-        Ok(target) => target,
-        Err(error) => {
-            super::update::announce_progress(&state, &name, ProgressStatus::Error, &error);
-            return json_err(StatusCode::INTERNAL_SERVER_ERROR, &error);
-        }
-    };
-    save_installed_version(&state.plugin_dir, &name, &version.version);
-
-    // 自动加载插件（无需重启）
-    let config_entries = crate::config::LNConfig::load()
-        .map(|config| config.plugins.plugins)
-        .unwrap_or_default();
-    match lifecycle.enable(&name, &target, &config_entries).await {
-        Ok(message) => {
-            info!("插件 {name} 已自动加载: {message}");
-            let text = format!(
-                "插件 {name} v{} 安装成功并已加载{zombie_note}",
-                version.version
-            );
-            let _ = state.progress_tx.send(DownloadProgress::operation(
+    match super::update::replace_and_reload(
+        &state,
+        &lifecycle,
+        &name,
+        &asset_name,
+        &bytes,
+        &version.version,
+        true,
+        &super::update::INSTALL_WORDING,
+    )
+    .await
+    {
+        Ok(text) => {
+            super::update::announce_progress(
+                &state,
                 &name,
                 ProgressStatus::Success,
-                text.clone(),
+                &text,
                 Some(1.0),
-            ));
+            );
             json_ok(&text)
         }
         Err(error) => {
-            warn!("插件 {name} 安装成功但自动加载失败: {error}");
-            let text = format!(
-                "插件 {name} v{} 安装成功，但自动加载失败: {error}{zombie_note}",
-                version.version
-            );
-            let _ = state.progress_tx.send(DownloadProgress::operation(
+            super::update::announce_progress(
+                &state,
                 &name,
-                ProgressStatus::Success,
-                text.clone(),
+                ProgressStatus::Error,
+                &error,
                 Some(1.0),
-            ));
-            json_ok(&text)
+            );
+            json_err(StatusCode::INTERNAL_SERVER_ERROR, &error)
         }
     }
 }
@@ -392,10 +350,7 @@ where
     if urls.is_empty() {
         return Err("没有可用的请求来源".to_string());
     }
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(HTTP_TIMEOUT_SECS))
-        .build()
-        .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))?;
+    let client = http_client(std::time::Duration::from_secs(HTTP_TIMEOUT_SECS))?;
     let parse = Arc::new(parse);
 
     let mut pending = FuturesUnordered::new();
@@ -406,7 +361,7 @@ where
         pending.push(async move {
             let response = client
                 .get(&url)
-                .header("User-Agent", "luo9-bot")
+                .header("User-Agent", USER_AGENT)
                 .send()
                 .await
                 .map_err(|e| format!("请求失败 ({url}): {e}"))?;
@@ -575,7 +530,7 @@ async fn download_source(
     ));
     let resp = client
         .get(url)
-        .header("User-Agent", "luo9-bot")
+        .header("User-Agent", USER_AGENT)
         .send()
         .await
         .map_err(|e| format!("请求失败 ({url}): {e}"))?;
@@ -787,6 +742,27 @@ pub(crate) async fn fetch_registry_with_mirrors(
     fetch_validated_with_fallback(&urls, "注册表", parse_registry).await
 }
 
+/// 解析当前 raw 镜像方案（注册表、测试版 API 等共用）。
+pub(crate) async fn raw_mirror_plan_for_state(state: &WebuiState) -> MirrorPlan {
+    resolve_mirror_plan(
+        &state.mirror_cache,
+        &state.user_selected_mirror,
+        MirrorKind::Raw,
+    )
+    .await
+}
+
+/// 按当前状态解析 raw 镜像并获取注册表。
+///
+/// 失败统一带上「获取注册表失败: 」前缀，调用方只需映射 HTTP 状态码，
+/// 后台预加载仍按原有级别记日志。
+pub(crate) async fn fetch_registry_for_state(state: &WebuiState) -> Result<Registry, String> {
+    let mirror_plan = raw_mirror_plan_for_state(state).await;
+    fetch_registry_with_mirrors(&mirror_plan)
+        .await
+        .map_err(|error| format!("获取注册表失败: {error}"))
+}
+
 /// GitHub API 缓存 TTL（秒）
 pub(crate) const BETA_CACHE_TTL_SECS: u64 = 86400; // 24 小时（减少 API 请求次数，避免速率限制）
 
@@ -830,10 +806,8 @@ pub(crate) async fn fetch_beta_releases(
         },
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(HTTP_TIMEOUT_SECS * 2)) // API 超时更长
-        .build()
-        .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))?;
+    // API 超时更长
+    let client = http_client(std::time::Duration::from_secs(HTTP_TIMEOUT_SECS * 2))?;
 
     use futures_util::stream::{FuturesUnordered, StreamExt};
     let mut pending = FuturesUnordered::new();
@@ -843,7 +817,7 @@ pub(crate) async fn fetch_beta_releases(
         pending.push(async move {
             let mut request = client
                 .get(&candidate)
-                .header("User-Agent", "luo9-bot")
+                .header("User-Agent", USER_AGENT)
                 .header("Accept", "application/vnd.github.v3+json");
             if let Some(etag) = cached_etag.as_deref() {
                 request = request.header("If-None-Match", etag);

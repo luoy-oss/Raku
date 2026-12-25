@@ -6,11 +6,13 @@ luo9_bot 内置可爱粉彩风格的 Web 管理界面，支持插件管理、日
 
 ## 访问
 
-启动机器人后，日志会输出访问地址：
+启动机器人后，日志会按配置里的 `webui.host` 原样打印访问地址（示例配置监听 `127.0.0.1`，仅本机可访问）：
 
 ```
 INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 ```
+
+省略 `[webui].host` 时代码缺省 `0.0.0.0`（所有网卡），日志会打印 `http://0.0.0.0:27080?...`，本机访问时把 `0.0.0.0` 换成 `127.0.0.1`；端口被占用会自动 +1，实际地址以启动日志为准。
 
 在浏览器中打开该地址即可访问。
 
@@ -59,6 +61,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 ### ⚙️ 配置
 
 - 表单：Napcat 连接、日志级别、插件系统、WebUI 四组字段，保存即写回配置文件；
+- 表单不展示、也不修改 `[[plugins.plugins]]` 插件条目数组；单个插件的 `priority` / `block_enabled` 到「已安装」插件页改，新增、删除或改写完整条目用原始 TOML 编辑器维护；
 - 原始 TOML：`<details>` 里直接编辑整份配置，保存前会校验能否反序列化成 `LNConfig`。
 
 有些配置改了要重启才生效，比如 Napcat 的连接地址。
@@ -116,9 +119,20 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 ## 配置
 
+首次使用先把示例配置复制成 `config/default.toml`：
+
+```bash
+cp config/example.toml config/default.toml
+```
+
+洛玖按这个顺序找配置文件：`LUO9_CONFIG` 环境变量 → `~/.luo9/config/default.toml` → `config/default.toml`（向后兼容）。
+
+示例配置：
+
 ```toml
 [webui]
 enabled = true
+# 示例用 127.0.0.1（仅本机可访问）；省略本字段时代码缺省 0.0.0.0（所有网卡）
 host = "127.0.0.1"
 port = 27080
 token = ""  # 留空自动生成

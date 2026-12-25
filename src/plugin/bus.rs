@@ -1,6 +1,7 @@
 // src/plugin/bus.rs
 
-pub use luo9_sdk::bus::{Bus, BusError};
+pub use luo9_sdk::bus::Bus;
+use luo9_sdk::bus::BusError;
 use tracing::{error, info, warn};
 
 pub const TOPIC_MESSAGE: &str = "luo9_message";

@@ -66,7 +66,7 @@ impl LogBuffer {
 }
 
 /// 写入一段文本：按行切分，不完整的尾巴留到下一次拼接
-pub fn push_chunk(chunk: &str) {
+fn push_chunk(chunk: &str) {
     let mut buffer = lock();
     let mut rest = chunk;
     while let Some(index) = rest.find('\n') {
@@ -92,11 +92,6 @@ pub fn snapshot(after: Option<u64>) -> (Vec<LogLine>, u64) {
         .cloned()
         .collect();
     (lines, last_seq)
-}
-
-/// 缓冲里的条目数（状态页与测试用）
-pub fn len() -> usize {
-    lock().lines.len()
 }
 
 /// 去除 ANSI 转义序列

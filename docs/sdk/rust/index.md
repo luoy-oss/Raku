@@ -84,7 +84,7 @@ cargo build --release
 
 ### 记得处理版本查询
 
-宿主启动时会问每个插件"你是谁"。不回答也没事，但回答了能在 WebUI 里看到插件版本：
+宿主在插件加载完成、插件线程启动后统一查询版本（`src/plugin/mod.rs` 在加载并初始化分发列表后调用 `src/plugin/version.rs` 的 `query_versions`，5 秒超时）。不回答也没事，但回答了能在 WebUI 里看到插件版本：
 
 ```rust
 use luo9_sdk::version;
@@ -95,6 +95,8 @@ if let Some(json) = ver_topic.pop(ver_sub) {
     }
 }
 ```
+
+查询走 `luo9_version`、回复走 `luo9_version_reply`；超时未响应的插件版本会被标记为 `Unknown`。
 
 ## 下一步
 

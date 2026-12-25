@@ -359,8 +359,7 @@ pub async fn start(host: &str, port: u16, plugin_dir: String, config_token: Stri
     });
 
     // 启动测试版信息预加载任务（后台预热）
-    let mirror_cache_for_preload = mirror_cache.clone();
-    let user_selected_mirror_for_preload = user_selected_mirror.clone();
+    let state_for_preload = state.clone();
     background_tasks.spawn(async move {
         // 等待镜像健康检查完成
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
@@ -368,58 +367,51 @@ pub async fn start(host: &str, port: u16, plugin_dir: String, config_token: Stri
         info!("开始预加载插件测试版信息...");
 
         // 获取注册表
-        let mirror_plan = resolve_mirror_plan(
-            &mirror_cache_for_preload,
-            &user_selected_mirror_for_preload,
-            MirrorKind::Raw,
-        )
-        .await;
-
-        match fetch_registry_with_mirrors(&mirror_plan).await {
-            Ok(registry) => {
-                let total = registry.plugins.len();
-                let mut success = 0;
-                let mut failed = 0;
-                let mut rate_limited = false;
-
-                for (name, plugin) in &registry.plugins {
-                    // 如果遇到速率限制，停止预加载
-                    if rate_limited {
-                        warn!("遇到速率限制，跳过剩余插件预加载");
-                        break;
-                    }
-
-                    match fetch_beta_releases(&beta_cache_for_preload, &mirror_plan, &plugin.repo)
-                        .await
-                    {
-                        Ok(releases) => {
-                            if !releases.is_empty() {
-                                info!("预加载测试版: {} ({}个)", name, releases.len());
-                            }
-                            success += 1;
-                        }
-                        Err(e) => {
-                            warn!("预加载测试版失败: {} - {}", name, e);
-                            failed += 1;
-                            // 如果是速率限制错误，标记并停止
-                            if e.contains("速率限制") {
-                                rate_limited = true;
-                            }
-                        }
-                    }
-                    // 避免触发速率限制，每个请求间隔 2秒
-                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                }
-
-                info!(
-                    "测试版预加载完成: 成功 {}/{}, 失败 {}",
-                    success, total, failed
-                );
-            }
+        let registry = match fetch_registry_for_state(&state_for_preload).await {
+            Ok(registry) => registry,
             Err(e) => {
                 info!("暂时无法获取注册表，跳过测试版预加载: {}", e);
+                return;
             }
+        };
+        let mirror_plan = raw_mirror_plan_for_state(&state_for_preload).await;
+
+        let total = registry.plugins.len();
+        let mut success = 0;
+        let mut failed = 0;
+        let mut rate_limited = false;
+
+        for (name, plugin) in &registry.plugins {
+            // 如果遇到速率限制，停止预加载
+            if rate_limited {
+                warn!("遇到速率限制，跳过剩余插件预加载");
+                break;
+            }
+
+            match fetch_beta_releases(&beta_cache_for_preload, &mirror_plan, &plugin.repo).await {
+                Ok(releases) => {
+                    if !releases.is_empty() {
+                        info!("预加载测试版: {} ({}个)", name, releases.len());
+                    }
+                    success += 1;
+                }
+                Err(e) => {
+                    warn!("预加载测试版失败: {} - {}", name, e);
+                    failed += 1;
+                    // 如果是速率限制错误，标记并停止
+                    if e.contains("速率限制") {
+                        rate_limited = true;
+                    }
+                }
+            }
+            // 避免触发速率限制，每个请求间隔 2秒
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
+
+        info!(
+            "测试版预加载完成: 成功 {}/{}, 失败 {}",
+            success, total, failed
+        );
     });
 
     // 静态资源无需鉴权，API 需要鉴权

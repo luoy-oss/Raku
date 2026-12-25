@@ -8,7 +8,13 @@
 2. `~/.luo9/config/default.toml`
 3. `config/default.toml`（向后兼容）
 
-找不到会报错，所以至少得有一个。
+找不到会报错，所以至少得有一个。首次使用先复制示例配置：
+
+```bash
+cp config/example.toml config/default.toml
+```
+
+再按需修改 `config/default.toml`。
 
 ## 完整配置
 
@@ -31,6 +37,8 @@ enabled = true
 plugin_dir = "plugins"
 auto_load = true
 
+# 配置页表单不展示、也不修改 [[plugins.plugins]]：单个插件的 priority/block_enabled
+# 在插件页修改，新增/删除或改写完整条目时用配置页的「原始 TOML 编辑」维护。
 [[plugins.plugins]]
 name = "example_plugin"
 priority = 100
@@ -38,7 +46,8 @@ block_enabled = false
 
 [webui]
 enabled = true
-host = "0.0.0.0"
+# 示例用 127.0.0.1（仅本机可访问）；省略本字段时代码缺省 0.0.0.0（所有网卡）
+host = "127.0.0.1"
 port = 27080
 token = ""
 ```
@@ -75,7 +84,7 @@ token = ""
 
 ### [[plugins.plugins]]
 
-每个插件的单独配置。
+每个插件的单独配置。WebUI 配置页表单不展示、也不修改这个条目数组：单个插件的 `priority` / `block_enabled` 到「已安装」插件页修改；需要新增、删除或改写完整条目（例如配合 `auto_load = false` 做白名单）时，用配置页的「原始 TOML 编辑」维护。表单保存是 JSON 补丁合并，未提交的字段会保留原样。
 
 | 字段 | 说明 |
 |---|---|
@@ -88,7 +97,7 @@ token = ""
 | 字段 | 说明 |
 |---|---|
 | `enabled` | 要不要启用 WebUI |
-| `host` | 监听地址，`0.0.0.0` 表示所有网卡 |
+| `host` | 监听地址。示例配置用 `127.0.0.1`（仅本机可访问）；省略本字段时代码缺省 `0.0.0.0`（所有网卡）；启动日志按配置 host 原样打印访问地址 |
 | `port` | 监听端口 |
 | `token` | 访问密码，留空自动生成 |
 
@@ -103,6 +112,6 @@ token = ""
 
 ## 在线改配置
 
-WebUI 的「配置」标签页可以查看和修改配置，保存后写入配置文件。
+WebUI 的「配置」标签页可以查看和修改配置，保存后写入配置文件。表单只覆盖 Napcat 连接、日志、插件系统和 WebUI 四组字段，不展示也不修改 `[[plugins.plugins]]` 插件条目数组；单个插件的 `priority` / `block_enabled` 到「已安装」插件页改，完整条目用「原始 TOML 编辑」维护（保存前会校验能否反序列化成 `LNConfig`）。
 
 修改不会热更新到当前进程，需要重启宿主才生效，比如 Napcat 的连接地址、WebUI 监听地址/端口和插件目录。

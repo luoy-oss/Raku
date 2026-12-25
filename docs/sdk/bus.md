@@ -28,7 +28,7 @@ Bus 是洛玖的核心通信机制。所有消息——不管是 QQ 消息、通
 
 每个插件在每个 topic 上有独立的 subscriber。消息不会被其他插件抢走。
 
-当 subscriber 被取消订阅时（比如插件被禁用），会收到一个特殊的哨兵消息 `__luo9_unsubscribed__`。收到它就该退出循环了。
+当 subscriber 被取消订阅时（比如插件被禁用），FFI 层会向该 subscriber 的队列推入哨兵字符串 `__luo9_unsubscribed__` 来唤醒阻塞中的 `wait_pop`；SDK 识别到哨兵后把它转换成 `BusError::Unsubscribed` 返回（见下方 `wait_pop` 示例），插件收到后退出循环即可。
 
 ## 用法
 

@@ -1,11 +1,11 @@
 //! 插件版本更新的统一写路径：单插件换版、批量一键更新与待更新筛选。
 //!
-//! 下载、禁用旧实例、原子替换文件、按原状态重新加载都收在 `update_installed_plugin`，
-//! HTTP 处理器只负责解析请求与映射错误。批量入口顺序调用同一个函数，避免出现第二套
-//! 换版逻辑；新版本先完整下载成功，再动旧文件，下载失败时已安装版本保持原样。
-//! 等待插件线程退出在生命周期事务锁与管理器锁之外完成，不会阻塞 WebUI 的插件列表。
+//! 禁用旧实例、原子替换文件、按原状态重新加载收在 `replace_and_reload`，安装与更新
+//! 共用同一条写路径；HTTP 处理器只负责解析请求与映射错误。批量入口顺序调用同一个
+//! 函数，避免出现第二套换版逻辑；新版本先完整下载成功，再动旧文件，下载失败时已安装
+//! 版本保持原样。等待插件线程退出在生命周期事务锁与管理器锁之外完成，不会阻塞 WebUI
+//! 的插件列表。
 
-use super::mirrors::*;
 use super::plugins::*;
 use super::registry::*;
 use super::*;
@@ -115,11 +115,73 @@ pub(crate) async fn update_installed_plugin(
         )));
     }
 
-    // 强制停止：等待在管理器锁之外完成；旧线程不退出也继续替换，交由后台收尾
+    let text = replace_and_reload(
+        state,
+        &lifecycle,
+        name,
+        &asset_name,
+        &bytes,
+        &version.version,
+        was_enabled,
+        &UPDATE_WORDING,
+    )
+    .await
+    .map_err(UpdateError::Failed)?;
+    Ok(UpdateOutcome::Updated(text))
+}
+
+/// 换版流程在不同入口（安装 / 更新）下的文案差异。
+pub(crate) struct ReplaceWording {
+    /// 用户文案中的动作词，如「安装」「更新」
+    action: &'static str,
+    /// 加载阶段词，如「自动加载」「重新加载」
+    load_phase: &'static str,
+    /// 停止旧实例失败时的错误前缀；安装入口沿用旧文案
+    stop_error_prefix: &'static str,
+    /// 落盘后是否输出「插件更新成功」日志
+    log_saved: bool,
+}
+
+/// 从注册表安装插件时的文案。
+pub(crate) const INSTALL_WORDING: ReplaceWording = ReplaceWording {
+    action: "安装",
+    load_phase: "自动加载",
+    stop_error_prefix: "卸载旧插件失败: ",
+    log_saved: false,
+};
+
+/// 更新已安装插件时的文案。
+pub(crate) const UPDATE_WORDING: ReplaceWording = ReplaceWording {
+    action: "更新",
+    load_phase: "重新加载",
+    stop_error_prefix: "",
+    log_saved: true,
+};
+
+/// 替换插件文件并按原状态重新加载。
+///
+/// 安装与更新共用这一条写路径：强制停止旧实例、替换文件、记录版本、读取配置并重新加载。
+/// 调用方必须已持有生命周期事务锁，以便更新入口在同一事务内完成锁内复查。
+/// 等待线程退出发生在管理器锁之外，最多等 5 秒；即使旧线程没有响应取消，
+/// 也继续替换并加载新实例，旧线程留在后台收尾。
+/// 下载前的版本解析、是否已安装等检查由调用方负责。
+pub(crate) async fn replace_and_reload(
+    state: &WebuiState,
+    lifecycle: &crate::plugin::PluginLifecycle,
+    name: &str,
+    asset_name: &str,
+    bytes: &[u8],
+    version: &str,
+    was_enabled: bool,
+    wording: &ReplaceWording,
+) -> Result<String, String> {
+    let dir = PathBuf::from(&state.plugin_dir);
+
+    // 替换任何旧文件前先强制停止运行实例；等待在管理器锁之外，旧线程不退出也继续
     let stop_report = lifecycle
         .stop_for_replace(name)
         .await
-        .map_err(UpdateError::Failed)?;
+        .map_err(|error| format!("{}{error}", wording.stop_error_prefix))?;
     let old_thread_running = !stop_report.exited;
     if old_thread_running {
         warn!("{}；继续替换插件文件并加载新实例", stop_report.message);
@@ -132,43 +194,45 @@ pub(crate) async fn update_installed_plugin(
         ""
     };
 
-    let old_paths: Vec<PathBuf> = enabled_path
-        .iter()
-        .chain(disabled_path.iter())
-        .cloned()
+    let old_paths: Vec<PathBuf> = find_enabled_file(&dir, name)
+        .into_iter()
+        .chain(find_disabled_file(&dir, name))
         .collect();
-    let target =
-        replace_plugin_file(&dir, &asset_name, &bytes, &old_paths).map_err(UpdateError::Failed)?;
-    save_installed_version(&state.plugin_dir, name, &version.version);
-    info!("插件更新成功: {name} v{}", version.version);
+    let target = replace_plugin_file(&dir, asset_name, bytes, &old_paths)?;
+    save_installed_version(&state.plugin_dir, name, version);
+    if wording.log_saved {
+        info!("插件更新成功: {name} v{version}");
+    }
 
     if !was_enabled {
-        return Ok(UpdateOutcome::Updated(format!(
-            "插件 {name} v{} 更新成功（插件处于禁用状态，未加载）{zombie_note}",
-            version.version
-        )));
+        return Ok(format!(
+            "插件 {name} v{version} {}成功（插件处于禁用状态，未加载）{zombie_note}",
+            wording.action
+        ));
     }
 
     let config_entries = crate::config::LNConfig::load()
         .map(|config| config.plugins.plugins)
         .unwrap_or_default();
-    let text = match lifecycle.enable(name, &target, &config_entries).await {
+    match lifecycle.enable(name, &target, &config_entries).await {
         Ok(message) => {
-            info!("插件 {name} 已重新加载: {message}");
-            format!(
-                "插件 {name} v{} 更新成功并已加载{zombie_note}",
-                version.version
-            )
+            info!("插件 {name} 已{}: {message}", wording.load_phase);
+            Ok(format!(
+                "插件 {name} v{version} {}成功并已加载{zombie_note}",
+                wording.action
+            ))
         }
         Err(error) => {
-            warn!("插件 {name} 更新成功但重新加载失败: {error}");
-            format!(
-                "插件 {name} v{} 更新成功，但重新加载失败: {error}{zombie_note}",
-                version.version
-            )
+            warn!(
+                "插件 {name} {}成功但{}失败: {error}",
+                wording.action, wording.load_phase
+            );
+            Ok(format!(
+                "插件 {name} v{version} {}成功，但{}失败: {error}{zombie_note}",
+                wording.action, wording.load_phase
+            ))
         }
-    };
-    Ok(UpdateOutcome::Updated(text))
+    }
 }
 
 /// 把换版结果推给前端下载进度面板。
@@ -177,12 +241,13 @@ pub(crate) fn announce_progress(
     plugin_name: &str,
     status: ProgressStatus,
     message: &str,
+    progress: Option<f32>,
 ) {
     let _ = state.progress_tx.send(DownloadProgress::operation(
         plugin_name,
         status,
         message,
-        Some(1.0),
+        progress,
     ));
 }
 
@@ -192,19 +257,13 @@ pub(crate) async fn api_plugin_update(
     Path(name): Path<String>,
     Query(q): Query<InstallQuery>,
 ) -> impl IntoResponse {
-    let mirror_plan = resolve_mirror_plan(
-        &state.mirror_cache,
-        &state.user_selected_mirror,
-        MirrorKind::Raw,
-    )
-    .await;
-    let registry = match fetch_registry_with_mirrors(&mirror_plan).await {
+    let registry = match fetch_registry_for_state(&state).await {
         Ok(registry) => registry,
         Err(error) => {
-            return json_err(StatusCode::BAD_GATEWAY, &format!("获取注册表失败: {error}"))
-                .into_response();
+            return json_err(StatusCode::BAD_GATEWAY, &error).into_response();
         }
     };
+    let mirror_plan = raw_mirror_plan_for_state(&state).await;
     let Some(plugin) = registry.plugins.get(&name) else {
         return json_err(StatusCode::NOT_FOUND, &format!("插件 {name} 不在注册表中"))
             .into_response();
@@ -213,24 +272,48 @@ pub(crate) async fn api_plugin_update(
         match resolve_plugin_version(&state, plugin, &mirror_plan, q.version.as_deref()).await {
             Ok(version) => version,
             Err(error) => {
-                announce_progress(&state, &name, ProgressStatus::Error, &error);
+                announce_progress(
+                    &state,
+                    &name,
+                    ProgressStatus::Error,
+                    &error,
+                    Some(1.0),
+                );
                 return json_err(StatusCode::NOT_FOUND, &error).into_response();
             }
         };
 
     match update_installed_plugin(&state, &name, &plugin.repo, &version).await {
         Ok(UpdateOutcome::Updated(message)) => {
-            announce_progress(&state, &name, ProgressStatus::Success, &message);
+            announce_progress(
+                &state,
+                &name,
+                ProgressStatus::Success,
+                &message,
+                Some(1.0),
+            );
             json_ok(&message).into_response()
         }
         Ok(UpdateOutcome::Unchanged(message)) => json_ok(&message).into_response(),
         Err(UpdateError::NotInstalled) => {
             let message = format!("插件 {name} 未安装");
-            announce_progress(&state, &name, ProgressStatus::Error, &message);
+            announce_progress(
+                &state,
+                &name,
+                ProgressStatus::Error,
+                &message,
+                Some(1.0),
+            );
             json_err(StatusCode::NOT_FOUND, &message).into_response()
         }
         Err(UpdateError::Failed(error)) => {
-            announce_progress(&state, &name, ProgressStatus::Error, &error);
+            announce_progress(
+                &state,
+                &name,
+                ProgressStatus::Error,
+                &error,
+                Some(1.0),
+            );
             json_err(StatusCode::INTERNAL_SERVER_ERROR, &error).into_response()
         }
     }
@@ -262,17 +345,10 @@ pub(crate) struct BatchUpdateResponse {
 pub(crate) async fn api_plugins_update_all(
     State(state): State<Arc<WebuiState>>,
 ) -> impl IntoResponse {
-    let mirror_plan = resolve_mirror_plan(
-        &state.mirror_cache,
-        &state.user_selected_mirror,
-        MirrorKind::Raw,
-    )
-    .await;
-    let registry = match fetch_registry_with_mirrors(&mirror_plan).await {
+    let registry = match fetch_registry_for_state(&state).await {
         Ok(registry) => registry,
         Err(error) => {
-            return json_err(StatusCode::BAD_GATEWAY, &format!("获取注册表失败: {error}"))
-                .into_response();
+            return json_err(StatusCode::BAD_GATEWAY, &error).into_response();
         }
     };
 
@@ -336,6 +412,7 @@ pub(crate) async fn api_plugins_update_all(
                 name,
                 ProgressStatus::Error,
                 &format!("插件 {name} 更新失败: {message}"),
+                Some(1.0),
             );
         }
         results.push(BatchUpdateItem {
@@ -360,6 +437,7 @@ pub(crate) async fn api_plugins_update_all(
             ProgressStatus::Error
         },
         &message,
+        Some(1.0),
     );
 
     Json(BatchUpdateResponse {

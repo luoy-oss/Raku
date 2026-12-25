@@ -11,29 +11,15 @@
 
 ### WebUI API
 
-| 端点 | 方法 | 功能 |
-|---|---|---|
-| `/api/status` | GET | 运行状态 |
-| `/api/plugins` | GET | 插件列表 |
-| `/api/plugins/stats` | GET | 插件运行时统计 |
-| `/api/plugins/{name}/update` | POST | 更新插件到指定版本 |
-| `/api/plugins/{name}/beta-releases` | GET | 插件的预发布版本列表 |
-| `/api/plugins/upload` | POST | 上传插件 |
-| `/api/plugins/{name}` | DELETE | 删除插件 |
-| `/api/plugins/{name}/enable` | POST | 启用插件 |
-| `/api/plugins/{name}/disable` | POST | 禁用插件 |
-| `/api/plugins/{name}/reload` | POST | 热重载插件 |
-| `/api/logs` | GET | 获取日志 |
-| `/api/config` | GET/PUT | 获取/更新配置 |
-| `/api/mirrors/select` | PUT | 手动指定镜像 |
-| `/api/restart` | POST | 请求进程重启 |
-| `/api/restart-progress` | GET | 重启进度 SSE |
+全部端点、方法与请求/响应格式见 [WebUI API](/api/webui)，本文不再维护第二份可能不完整的端点表。
 
 ### 事件类型
 
-| PostType | 说明 |
-|---|---|
-| `message` | 消息事件 |
-| `notice` | 通知事件 |
-| `request` | 请求事件 |
-| `meta_event` | 元事件 |
+总线载荷顶层键（详见 [事件类型](/api/events)）：
+
+| 顶层键 | 总线 topic | 说明 |
+|---|---|---|
+| `Message` | `luo9_message` | 消息事件 |
+| `Notice` | `luo9_notice` | 通知事件 |
+| `Request` | `luo9_request` | 请求事件 |
+| `MetaEvent` | `luo9_meta_event` | 元事件 |

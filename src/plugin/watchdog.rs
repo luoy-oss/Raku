@@ -22,7 +22,7 @@ use tracing::{info, warn};
 use super::manager::GLOBAL_PLUGIN_MANAGER;
 
 /// 巡检间隔：短到插件退出几秒内就能在 WebUI 看见，又不至于每帧争抢管理器锁
-pub const CHECK_INTERVAL: Duration = Duration::from_secs(5);
+const CHECK_INTERVAL: Duration = Duration::from_secs(5);
 
 /// 启动巡检任务，返回的句柄由 `plugin::BackgroundTasks` 统一管理
 pub fn start() -> JoinHandle<()> {
@@ -49,10 +49,8 @@ pub fn start() -> JoinHandle<()> {
     })
 }
 
-/// 对账一次，返回本轮摘除的插件名
-///
-/// 单独暴露出来是为了让调用方（测试、将来的命令行自检）不必等 5 秒的周期。
-pub async fn check_once() -> Vec<String> {
+/// 对账一次，返回本轮摘除的插件名；由巡检任务周期调用
+async fn check_once() -> Vec<String> {
     let mut manager = GLOBAL_PLUGIN_MANAGER.lock().await;
     manager.reap_dead_plugins()
 }
