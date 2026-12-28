@@ -71,6 +71,39 @@ mod plugin_config_tests {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct LoggingConfig {
     pub level: String,
+    /// 日志文件目录；按启动时刻生成 luo9-YYYYMMDD-HHMMSS-毫秒.log
+    #[serde(default = "default_log_dir")]
+    pub dir: String,
+    /// 单个日志文件上限（字节），超过后轮转为 .1 并新建同名文件；0 表示不轮转
+    #[serde(default = "default_log_max_bytes")]
+    pub max_bytes: u64,
+}
+
+fn default_log_dir() -> String {
+    "logs".to_string()
+}
+
+fn default_log_max_bytes() -> u64 {
+    32 * 1024 * 1024
+}
+
+#[cfg(test)]
+mod logging_config_tests {
+    use super::*;
+
+    #[test]
+    fn logging_file_fields_default_back_to_example_values() {
+        let example: LNConfig = toml::from_str(include_str!("../config/example.toml")).unwrap();
+        assert_eq!(example.logging.dir, "logs");
+        assert_eq!(example.logging.max_bytes, 32 * 1024 * 1024);
+        let legacy_content = include_str!("../config/example.toml")
+            .replace("dir = \"logs\"", "")
+            .replace("max_bytes = 33554432", "");
+        let legacy: LNConfig = toml::from_str(&legacy_content).unwrap();
+        assert_eq!(legacy.logging.dir, "logs");
+        assert_eq!(legacy.logging.max_bytes, 32 * 1024 * 1024);
+        assert_eq!(legacy.logging.level, example.logging.level);
+    }
 }
 
 /// 插件配置条目（存储在主配置文件的 `[[plugins.plugins]]` 数组中）

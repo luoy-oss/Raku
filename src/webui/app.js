@@ -1419,11 +1419,12 @@
   // ── 日志 ───────────────────────────────
   // 服务端按 seq 增量下发；本地留一份，筛选时不用重新请求。
   const LOG_LEVEL_RANK = { TRACE: 0, DEBUG: 1, INFO: 2, WARN: 3, ERROR: 4 };
+  const LOG_LEVEL_TAGS = { T: 'TRACE', D: 'DEBUG', I: 'INFO', W: 'WARN', E: 'ERROR' };
   const LOG_MAX_ENTRIES = 1000;
 
   function logLevelOf(text) {
-    const match = text.match(/\s(TRACE|DEBUG|INFO|WARN|ERROR)\s/);
-    return match ? match[1] : 'INFO';
+    const match = text.match(/^\[[^\]]+\] \[([TDIWE])\]/);
+    return match ? (LOG_LEVEL_TAGS[match[1]] || 'INFO') : 'INFO';
   }
 
   function renderLogs() {
@@ -1709,6 +1710,8 @@
     }
     if (config.logging) {
       setVal('cfg-log-level', config.logging.level);
+      setVal('cfg-log-dir', config.logging.dir);
+      setVal('cfg-log-max-bytes', config.logging.max_bytes);
     }
     if (config.plugins) {
       setCheck('cfg-plugins-enabled', config.plugins.enabled);
@@ -1756,6 +1759,10 @@
       },
       logging: {
         level: getVal('cfg-log-level'),
+        dir: getVal('cfg-log-dir') || 'logs',
+        max_bytes: Number.isNaN(parseInt(getVal('cfg-log-max-bytes'), 10))
+          ? 33554432
+          : parseInt(getVal('cfg-log-max-bytes'), 10),
       },
       plugins: {
         enabled: getCheck('cfg-plugins-enabled'),

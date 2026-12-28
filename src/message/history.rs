@@ -211,11 +211,6 @@ pub fn snapshot(after: Option<u64>) -> (Vec<MessageRecord>, u64) {
     (records, last_seq)
 }
 
-/// 缓冲里的记录数（状态页与测试用）
-pub fn len() -> usize {
-    lock().records.len()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,6 +280,6 @@ mod tests {
                 0,
             );
         }
-        assert!(len() <= MAX_RECORDS);
+        assert!(snapshot(None).0.len() <= MAX_RECORDS);
     }
 }

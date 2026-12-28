@@ -5,7 +5,6 @@ use crate::plugin::dispatch_meta_event;
 use crate::error::{LNErr, Result};
 
 pub fn handle_event(meta_event: MetaEvent) -> Result<()> {
-    println!("meta_event：{:?}", meta_event);
     match meta_event.meta_event_type {
         MetaEventType::Heartbeat | MetaEventType::Lifecycle => {
             dispatch_meta_event(meta_event);

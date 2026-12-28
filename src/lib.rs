@@ -40,7 +40,11 @@ pub struct LNContext {
 impl LNContext {
     pub async fn initialize() -> Result<Self> {
         let config: LNConfig = LNConfig::load()?;
-        utils::logger::init(&config.logging.level);
+        utils::logger::init(
+            &config.logging.level,
+            &config.logging.dir,
+            config.logging.max_bytes,
+        );
 
         // 设置 panic hook：任何线程 panic 都会先记下位置与消息。
         // 隔离边界要说清：嵌入式运行时（.py/.jar/.js）的 panic 由各自的 catch_unwind 兜住，

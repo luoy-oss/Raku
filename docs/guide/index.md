@@ -8,7 +8,7 @@
 
 ## 为什么选择洛玖
 
-**写插件的语言你来定。** 洛玖通过 FFI 消息总线和原生共享库（DLL/SO）来加载插件。Rust、C++、Python，甚至任何能调用 C 接口的语言，都能写插件。
+**写插件的语言你来定。** 洛玖通过 FFI 消息总线连接插件：原生插件是 DLL/SO 共享库，另外内置了 Python、Java/Kotlin、JavaScript 运行时。Rust、C++、Python，甚至任何能调用 C 接口的语言，都能写插件。
 
 **插件运行在独立线程。** 阻塞操作不会卡住机器人主循环。你的插件可以安心做耗时任务，不用担心影响其他插件。
 
@@ -24,16 +24,23 @@ Napcat ──WebSocket──> 宿主（Rust）
                      消息路由
                           │
                      FFI 消息总线
-                     ├── luo9_message      → 插件收到 QQ 消息
-                     ├── luo9_meta_event   → 插件收到心跳/生命周期
-                     ├── luo9_notice       → 插件收到通知事件
-                     ├── luo9_request      → 插件收到请求事件
-                     ├── luo9_task         → 插件收到定时任务触发
-                     ├── luo9_task_miso    → 插件发布任务请求
-                     ├── luo9_send         → 插件请求发送消息
-                     └── luo9_sent         → 插件收到发送回执
+                     ├── luo9_message       → 插件收到 QQ 消息
+                     ├── luo9_meta_event    → 插件收到心跳/生命周期
+                     ├── luo9_notice        → 插件收到通知事件
+                     ├── luo9_request       → 插件收到请求事件
+                     ├── luo9_task          → 插件收到定时任务触发
+                     ├── luo9_task_miso     → 插件发布任务请求
+                     ├── luo9_send          → 插件请求发送消息
+                     ├── luo9_sent          → 插件收到发送回执
+                     ├── luo9_version       → 宿主查询插件版本
+                     ├── luo9_version_reply → 插件回应版本查询
+                     └── luo9_api_response  → 查询类 API 的响应
                           │
-                     插件（DLL/SO，独立线程）
+                     插件（PluginRuntime，独立线程）
+                     ├── NativeRuntime  — DLL/SO，无需 feature
+                     ├── PythonRuntime  — .py，python-plugin
+                     ├── JvmRuntime     — .jar，java-plugin
+                     └── QuickjsRuntime — .js，quickjs-plugin
 ```
 
 宿主负责和 Napcat 通信，把收到的消息通过总线分发给插件。插件处理完后，通过总线把要发送的消息交给宿主。

@@ -202,11 +202,6 @@ impl Message {
             raw_event: data,
         }
     }
-
-    /// 获取纯文本消息内容
-    pub fn get_text(&self) -> &str {
-        &self.message
-    }
 }
 
 #[cfg(test)]

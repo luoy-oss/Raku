@@ -1,6 +1,6 @@
 [package]
 name = "luo9_bot"
-version = "0.1.0-beta.24"
+version = "0.1.0-beta.26"
 edition = "2024"
 authors = ["luoy-oss <2557657882@qq.com>"]
 description = "洛玖机器人"
@@ -12,7 +12,7 @@ java-plugin = ["dep:jni"]              # 嵌入 JVM (jni)
 quickjs-plugin = ["dep:rquickjs"]      # 嵌入 QuickJS (rquickjs)
 
 [dependencies]
-luo9_sdk = "0.8.0-beta.4"
+luo9_sdk = "0.8.0-beta.6"
 
 # 异步运行时
 tokio = { version = "1.52.2", features = ["full"] }

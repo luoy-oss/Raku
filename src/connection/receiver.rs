@@ -37,7 +37,7 @@ impl Receiver {
     pub async fn start(&self) -> Result<()> {
         self.napcat_start().await
     }
-    pub async fn napcat_start(&self) -> Result<()> {
+    async fn napcat_start(&self) -> Result<()> {
         let listener = TcpListener::bind(format!("{}:{}", self.host, self.port)).await?;
         self.serve(listener).await
     }

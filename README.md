@@ -42,7 +42,7 @@ API 连接使用单个后台读任务，按唯一 `echo` 分派响应，并将�
 
 ```toml
 [napcat]
-event_source = "forward"
+event_source = "reverse"
 ws_server_host = "127.0.0.1"
 ws_server_port = 3000
 timeout_seconds = 10
@@ -70,6 +70,22 @@ SDK 同步查询请在插件工作线程使用 `luo9_sdk::napcat::ApiClient`。
 验证覆盖 WebSocket 并发/乱序/心跳、请求取消/超时/迟到响应、SDK 总线到 WebSocket
 的完整查询链路，以及错误回传和消息段兼容。真实 QQ 权限及 NapCat 版本行为仍需
 在实际部署环境确认。参考 [NapCat 官方文档](https://napneko.github.io/onebot/api)。
+
+### 统一日志
+
+Rust SDK 提供统一的日志接口（`luo9_sdk::log` 模块与 `log_info!` 等宏），插件把
+`{"level":"...","source":"...","message":"..."}` 发布到 `luo9_log`；宿主后台接收器
+解析后按同一 tracing 格式重放，控制台、WebUI「日志」页与日志文件因此同时显示本体和插件日志：
+
+```text
+[14:30:45.123] [W] plugin: [来源模块] 消息
+```
+
+行内只保留本地时间 `HH:MM:SS.mmm` 和单字母级别 `[E/W/I/D/T]`，不再重复日期；宿主启动时
+在 `[logging].dir`（默认 `logs`）下生成 `luo9-YYYYMMDD-HHMMSS-毫秒.log`，日期时间由文件名
+携带。单文件超过 `[logging].max_bytes`（默认 32 MiB，0 = 不轮转）后轮转为 `.1` 并新建同名
+文件；日志文件不可用时降级为控制台与 WebUI 缓冲。`plugin_ai_chat` 已通过一层 tracing 转发层
+接入，原有插件日志文件继续保留；未接入新接口的插件行为不变，发布失败静默忽略。
 
 ### 插件存活巡检
 

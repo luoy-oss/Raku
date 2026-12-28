@@ -11,6 +11,7 @@ luo9_sdk/
 ├── pattern.rs   # 模式匹配
 ├── payload.rs   # 载荷类型
 ├── message.rs   # 消息构建器
+├── log.rs       # 统一日志接口
 ├── send.rs      # 发送（底层）
 └── version.rs   # 版本查询
 ```
@@ -89,6 +90,24 @@ Msg::new(text)          // 等同于 txt
     .endl()             // 换行
     .build()            // 构建为 CString
 ```
+
+## log
+
+```rust
+use luo9_sdk::log;
+
+log::info(source: &str, message: &str)
+log::warn(source: &str, message: &str)
+log::error(source: &str, message: &str)
+log::debug(source: &str, message: &str)
+log::trace(source: &str, message: &str)
+
+luo9_sdk::log_info!("格式 {}", value)   // source = module_path!()
+luo9_sdk::log_warn!("...")
+luo9_sdk::log_error!("...")
+```
+
+发布到 `luo9_log` topic，宿主统一输出到控制台与 WebUI 日志页；线协议为 `{"level":"...","source":"...","message":"..."}`。
 
 ## version
 

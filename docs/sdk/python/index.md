@@ -21,7 +21,7 @@ Python 插件的基本结构：
 from luo9_sdk import Bus, Bot, BusPayload
 
 def plugin_main():
-    Bus.init()
+    # 宿主已在加载插件前初始化总线，插件内不要调用 Bus.init()
     sub_id = Bus.topic("luo9_message").subscribe()
 
     while True:
@@ -31,7 +31,7 @@ def plugin_main():
             if payload and payload.message_type == "group":
                 Bot.send_group_msg(payload.group_id, "收到！")
         except RuntimeError:
-            break  # 收到取消订阅信号
+            break  # 被取消订阅（SDK 抛出 RuntimeError）
 ```
 
 详细文档正在编写中。

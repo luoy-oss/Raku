@@ -41,7 +41,7 @@ plugins/
 - 原生插件：去掉 `.dll`/`.so`，再去掉开头的 `lib`。`libmy_native.so` 的插件名是 `my_native`。
 - 嵌入式插件：去掉扩展名。`my_python.py` 的插件名是 `my_python`。
 
-宿主为每个插件在 `luo9_message`、`luo9_notice`、`luo9_meta_event`、`luo9_request`、`luo9_task`、`luo9_send` 上各建一个 subscriber，再把 ID 交给运行时。插件调用 `Bus::topic(...).subscribe()` 时拿到的就是这些预分配 ID，不需要自己新建订阅。
+宿主为每个插件在 `luo9_message`、`luo9_notice`、`luo9_meta_event`、`luo9_request`、`luo9_task`、`luo9_send` 上各建一个 subscriber，再把 ID 交给运行时。插件调用 `Bus::topic(...).subscribe()` 时拿到的就是这些预分配 ID，不需要自己新建订阅。**例外：预分配 subscriber ID 目前只真正注入 Python 与 QuickJS 运行时**；Java 运行时（`src/plugin/embedded/jvm.rs` 中 `run_jvm_plugin` 的参数 `_subscriber_ids` 未使用）目前不使用预分配 ID，Java 插件自行 `subscribe` 得到的是新订阅，收不到宿主按预分配 ID 定向推送的消息（见第 3 节「Java / Kotlin 插件」）。
 
 ---
 
@@ -209,7 +209,7 @@ jar cf my_java.jar -C build/classes .
 - 类名必须完全匹配 `com.luo9.plugin.PluginMain`，示例里的类名不是随便起的；找不到主类时日志会写「找不到插件主类」。
 - Kotlin 用 `@JvmStatic fun plugin_main()`，类名与包名同样必须是 `com.luo9.plugin.PluginMain`。
 - 一个进程只能有一个 JVM。宿主目前为每个 Java 插件单独创建 JVM，实际部署时建议先只加载一个 Java 插件。
-- 宿主预分配的 subscriber ID 目前只注入 Python 和 QuickJS 运行时，Java 这条链路还在完善：Java 插件自行 `subscribe` 拿到的是新订阅，收不到宿主按预分配 ID 定向推送的消息。写 Java 插件前请先确认这一点。
+- 宿主预分配的 subscriber ID 目前只真正注入 Python 和 QuickJS 运行时；Java 运行时（`src/plugin/embedded/jvm.rs` 中 `run_jvm_plugin` 的参数 `_subscriber_ids` 未使用）不使用预分配 ID：Java 插件自行 `subscribe` 拿到的是新订阅，收不到宿主按预分配 ID 定向推送的消息。写 Java 插件前请先确认这一点。
 
 ---
 
@@ -432,9 +432,35 @@ Cron 是 6 字段格式：`秒 分 时 日 月 周`，支持 `* ? - , / L W #`�
 
 ---
 
+## 统一日志
+
+宿主为插件日志提供统一通道 `luo9_log`。Rust SDK 的 `luo9_sdk::log` 模块（`log::info` / `log::warn` 等函数与 `log_info!` / `log_warn!` 等宏）会把日志以结构化 JSON 发布到这个 topic：
+
+```rust
+use luo9_sdk::log;
+
+log::info("my_plugin::worker", "后台任务启动");
+luo9_sdk::log_warn!("配置缺失，使用默认值: {}", "model");
+```
+
+线协议只有三个字段：
+
+```json
+{"level":"warn","source":"my_plugin::worker","message":"配置缺失"}
+```
+
+- `level` 取 `trace` / `debug` / `info` / `warn` / `error`，宿主按级别并入自己的 tracing 管线；
+- `source` 是来源模块路径，宏默认取调用点 `module_path!()`；
+- 宿主在控制台、WebUI「日志」页与当日日志文件输出 `[HH:MM:SS.mmm] [W] plugin: [source] message`（级别为单字母 `E/W/I/D/T`），与本体日志使用同一份日志缓冲、日志文件与 `[logging].level` 过滤。
+- 日志文件名 `luo9-YYYYMMDD-HHMMSS-毫秒.log` 携带日期时间，目录与单文件上限见 `[logging].dir` / `[logging].max_bytes`。
+- 其他语言没有 SDK 日志封装时，直接向 `luo9_log` 发布同样结构的 JSON 即可；无法解析的载荷只记 debug，发布失败在插件侧静默忽略。
+- 不使用该接口的插件行为不变；`plugin_ai_chat` 的现有 tracing 管线通过转发层自动同步到宿主，原有的 `ai_chat.log` 文件日志继续保留。
+
+---
+
 ## WebUI 管理
 
-WebUI 默认在 `http://127.0.0.1:27080?token=xxxxx`，插件页支持：
+WebUI 访问地址以启动日志为准（示例配置 `host = "127.0.0.1"`，地址是 `http://127.0.0.1:27080?token=xxxxx`，仅本机可访问；省略 `[webui].host` 时代码缺省 `0.0.0.0`（所有网卡），日志会打印 `http://0.0.0.0:27080?...`），插件页支持：
 
 - 查看已安装插件、运行状态、优先级、阻断开关
 - 运行状态徽章区分「运行中 / ⓘ 加载失败 / ⚠ 未运行 / 已停止」：「ⓘ 加载失败」会就地写明原因（缺 `plugin_main`、feature 未启用、白名单未列、初始化失败），「⚠ 未运行」表示文件还在但线程已退出，两者都可点「重载」恢复

@@ -8,10 +8,13 @@
 # 开发构建
 cargo build
 
-# 运行（需先配置 config/default.toml）
+# 首次运行先复制示例配置（之后按需修改 config/default.toml）
+cp config/example.toml config/default.toml
+
+# 运行
 cargo run
 
-# Release 极致优化（LTO + 单 codegen unit）
+# Release 构建（Cargo.toml [profile.release]：opt-level = 3、lto = "thin"、codegen-units = 16）
 cargo build --release
 
 # 嵌入式运行时 feature flags（按需启用，未启用不增加依赖）
@@ -19,6 +22,8 @@ cargo build --features python-plugin      # 嵌入 CPython (pyo3)
 cargo build --features java-plugin        # 嵌入 JVM (jni)
 cargo build --features quickjs-plugin     # 嵌入 QuickJS
 ```
+
+配置搜索顺序（`src/config.rs`）：`LUO9_CONFIG` 环境变量 → `~/.luo9/config/default.toml` → `config/default.toml`（向后兼容），找不到会直接报错；首次使用务必先 `cp config/example.toml config/default.toml`。
 
 ## 架构概览
 
@@ -36,8 +41,14 @@ Napcat ──WebSocket──> Receiver（监听 ws_client_port，示例 :7000）
                      ├── topic: luo9_message
                      ├── topic: luo9_meta_event
                      ├── topic: luo9_notice
+                     ├── topic: luo9_request
                      ├── topic: luo9_task
                      ├── topic: luo9_task_miso
+                     ├── topic: luo9_sent
+                     ├── topic: luo9_version
+                     ├── topic: luo9_version_reply
+                     ├── topic: luo9_api_response
+                     ├── topic: luo9_log
                      └── topic: luo9_send ──> plugin/sender.rs ──> Sender（连接 ws_server_port，示例 :3000） ──> Napcat API
                           │
                      插件 (PluginRuntime trait)
@@ -46,6 +57,8 @@ Napcat ──WebSocket──> Receiver（监听 ws_client_port，示例 :7000）
                      ├── JvmRuntime (嵌入 JVM，feature gated)
                      └── QuickjsRuntime (嵌入 QuickJS，feature gated)
 ```
+
+> 图中列出全部总线 topic，方向与用途见下方「总线 Topic 一览」。
 
 ### 三层架构
 
@@ -65,7 +78,7 @@ Napcat ──WebSocket──> Receiver（监听 ws_client_port，示例 :7000）
 5. **Per-topic 并发**：Bus 内部使用 `RwLock<HashMap>` + per-topic `Mutex` + per-topic `Condvar`，不同 topic 的 publish/pop 互不阻塞，避免 thundering herd。
 6. **`PluginData` 统一序列化格式**：`{"Message": {...}}` / `{"MetaEvent": {...}}` / `{"Notice": {...}}` / `{"Request": {...}}`，SDK 端通过 `BusPayload::parse()` 反序列化。
 7. **轻量 cron 调度器**：手写 6 字段解析器（无外部 cron crate），支持 `* ? - , / L W #` 及月/周名称，`OnceLock<UnboundedSender>` + `tokio::select!`（mpsc recv + 1s interval），调度器运行在独立 tokio task 中。
-8. **优先级定向分发 + 消息阻断**：宿主通过 `Bus::publish_to()` 向指定 subscriber 定向推送消息（而非广播），按优先级降序遍历插件，若高优先级插件启用 `block_enabled` 则停止分发。**插件代码零修改**——SDK 内部透明使用预分配的 subscriber_id。
+8. **优先级定向分发 + 消息阻断**：宿主通过 `Bus::publish_to()` 向指定 subscriber 定向推送消息（而非广播），按优先级降序遍历插件，若高优先级插件启用 `block_enabled` 则停止分发。**插件代码零修改**——SDK 内部透明使用预分配的 subscriber_id（Java 运行时目前例外，见「插件生命周期与热重载」）。
 9. **Sentinel + 可选退出回调实现热重载**：`unsubscribe()` 将 subscriber 标记为 dead 并唤醒阻塞线程，`wait_pop()` 识别到哨兵 `__luo9_unsubscribed__` 后返回 `Err(BusError::Unsubscribed)`。原生插件还可以导出可选的 `plugin_exit()`（与 `plugin_main()` 相同的 `extern "C" fn()` ABI）：宿主在停止前调用它并等待 `plugin_main` 线程退出；没有导出 `plugin_exit` 的插件视为无需处理退出，宿主直接完成卸载而不等待线程。
 10. **存活巡检兜住线程退出**：插件线程可能在宿主不知情时结束（`plugin_main` 正常返回，或嵌入式运行时的 panic 被 `catch_unwind` 捕获；原生插件 panic 会在 C ABI 边界直接 abort）。`plugin/watchdog.rs` 每 5 秒用 `PluginRuntime::is_alive()` 对账，把「线程已结束但仍标记为 active」的插件取消订阅并摘出分发列表，避免消息继续堆进无人消费的无界队列、也避免它的 `block_enabled` 继续截断后续插件。不自动重启（崩溃循环比退出更难排查），恢复交给人点「重载」。
 
@@ -81,6 +94,8 @@ Napcat ──WebSocket──> Receiver（监听 ws_client_port，示例 :7000）
 | `luo9_task_miso` | Plugin → Host | 定时任务请求（schedule/cancel） |
 | `luo9_send` | Plugin → Host | 消息发送请求 |
 | `luo9_sent` | Host → Plugin | 发送成功回执 |
+| `luo9_api_response` | Host → Plugin | NapCat API 查询结果（`{"ApiResponse": {...}}`） |
+| `luo9_log` | Plugin → Host | 统一日志（`{"level":"...","source":"...","message":"..."}`），由 `plugin/log_bridge.rs` 接入宿主 tracing |
 | `luo9_version` | Host → Plugin | 插件版本查询 |
 | `luo9_version_reply` | Plugin → Host | 插件版本响应 |
 
@@ -123,7 +138,7 @@ Napcat ──WebSocket──> Receiver（监听 ws_client_port，示例 :7000）
 
 插件支持运行时启用/禁用/热重载，**插件代码零修改**：
 
-1. **加载**：宿主为每个插件预创建 subscriber（各 topic），通过 `luo9_init_subscribers` FFI 传递 ID，插件的 SDK 内部透明使用预分配 ID
+1. **加载**：宿主为每个插件预创建 subscriber（各 topic），通过 `luo9_init_subscribers` FFI 传递 ID，插件的 SDK 内部透明使用预分配 ID。注意：预分配 subscriber ID 目前只真正注入 Python 与 QuickJS 运行时；Java 运行时（`src/plugin/embedded/jvm.rs` 中 `run_jvm_plugin` 的参数 `_subscriber_ids` 未使用）目前不使用预分配 subscriber ID，Java 插件自行 `subscribe` 得到的是新订阅、收不到宿主按预分配 ID 定向推送的消息（见 `PLUGIN_GUIDE.md`）
 2. **优先级分发**：宿主按 priority 降序遍历插件，使用 `publish_to` 定向推送，若插件启用 `block_enabled` 则停止分发
 3. **禁用**：`PluginLifecycle` 事务内调用 `PluginManager::begin_stop()`：调用 `unsubscribe_all()` 标记 dead + 唤醒线程，立即标记 inactive、摘出句柄并刷新分发列表；随后在管理器锁之外调用可选的 `plugin_exit` 回调：有回调时阻塞等待线程退出（普通禁用最多 500ms，替换/删除/重载前最多 5s），没有回调时视为无需处理退出并直接完成卸载
 4. **热重载**：`PluginLifecycle::reload()` 在锁内解析路径并摘出句柄，锁外调用退出回调并按回调有无等待退出（有回调且超时则取消并保留旧文件），再重新加载 .dll/.so，创建新 subscriber，spawn 新线程
@@ -139,9 +154,9 @@ Napcat ──WebSocket──> Receiver（监听 ws_client_port，示例 :7000）
 src/
 ├── main.rs              # 入口：初始化 LNContext，启动消息循环
 ├── lib.rs               # LNContext { config, rx, tx }，initialize() / run()
-├── config.rs            # LNConfig，从 config/default.toml 加载
+├── config.rs            # LNConfig，按 LUO9_CONFIG → ~/.luo9/config/default.toml → config/default.toml 顺序加载
 ├── error.rs             # LNErr (thiserror)，crate 级 Result<T> 别名
-├── sub_type.rs          # SubType 枚举（35+ 种 OneBot 子类型），手动 serde 实现
+├── sub_type.rs          # SubType 枚举（34 个 OneBot 子类型变体，含 None/GroupName/GrayTip/Disband），手动 serde 实现
 ├── connection/
 │   ├── receiver.rs      # WebSocket 服务端，接收 Napcat 推送
 │   └── sender/
@@ -165,6 +180,7 @@ src/
 │   ├── lifecycle.rs     # PluginLifecycle 事务：串行启停/换版，在管理器锁外有界等待线程退出
 │   ├── handle.rs        # PluginHandle：运行时句柄（Box<dyn PluginRuntime>）
 │   ├── loader.rs        # PluginLoader：扫描 .dll/.so/.py/.jar/.js，返回 LoadReport（成功项 + LoadFailure），插件名口径的唯一来源
+│   ├── log_bridge.rs    # 统一日志桥：订阅 luo9_log，把插件日志按宿主 tracing 格式重放
 │   ├── runtime.rs       # PluginRuntime trait：start/stop(timeout)/is_alive 抽象
 │   ├── native_runtime.rs # NativeRuntime：DLL/SO 运行时（libloading + plugin_main 线程）
 │   ├── embedded/
@@ -177,7 +193,8 @@ src/
 │   ├── version.rs       # 插件版本查询：luo9_version → luo9_version_reply（5s 超时）
 │   ├── data.rs          # PluginData 枚举（Message | MetaEvent | Notice | Request）
 │   ├── sender.rs        # luo9_send 接收器，路由发送请求到 Sender
-│   └── task.rs          # luo9_task_miso 请求接收器 + 6 字段 cron 调度器（支持 ? L W #）+ TaskRegistry（快照含下次触发时间）
+│   ├── task.rs          # luo9_task_miso 请求接收器 + 6 字段 cron 调度器（支持 ? L W #）+ TaskRegistry（快照含下次触发时间）
+│   └── task_cron.rs     # 6 字段 cron 解析辅助：字段/名称归一化、日期修饰符与下次触发时间
 ├── webui/
 │   ├── mod.rs           # WebUI 入口：状态、路由表、鉴权中间件、静态资源
 │   ├── mirrors.rs       # 镜像健康检查、镜像选择、镜像 URL 拼装
@@ -192,7 +209,10 @@ src/
 │   ├── index.html       # WebUI 主页面
 │   ├── style.css        # 可爱风格样式（粉彩配色 + 动效）
 │   └── app.js           # 前端逻辑（标签切换/插件管理/日志查看/消息流水）
-└── utils/logger.rs      # tracing-subscriber 初始化 + 全局日志缓冲区（供 WebUI）
+├── utils/
+│   ├── log_file.rs      # 按启动时刻命名的日志文件（轮转/重建），日期时间在文件名里
+│   ├── log_format.rs    # 紧凑行格式 `[HH:MM:SS.mmm] [E/W/I/D/T] 目标: 消息`
+│   └── logger.rs        # tracing-subscriber 初始化 + 全局日志缓冲区（供 WebUI）
 ```
 
 ## 开发规范
@@ -202,11 +222,11 @@ src/
 - **错误处理**：主体使用 `thiserror` 的 `LNErr` + `Result<T>` 别名；插件系统用 `Box<dyn std::error::Error>` 和 `String`
 - **全局状态**：使用 `lazy_static!` + `tokio::sync::Mutex`（如 `GLOBAL_PLUGIN_MANAGER`, `GLOBAL_SENDER`）
 - **异步运行时**：tokio (full features)，WebSocket 用 tokio-tungstenite
-- **日志**：tracing + tracing-subscriber (env-filter)，通过自定义 `MakeWriter` 同时写入 stdout 和全局缓冲区
+- **日志**：tracing + tracing-subscriber (env-filter)，通过自定义 `MakeWriter` 同时写入 stdout、全局缓冲区与按启动时刻命名的日志文件（`[logging].dir` / `max_bytes`）；行格式 `[HH:MM:SS.mmm] [E/W/I/D/T] 目标: 消息`，插件经 SDK 日志接口发布到 `luo9_log`，由 `plugin/log_bridge.rs` 并入同一管线
 
 ## WebUI
 
-默认端口 27080，配置见 `[webui]` 段。多文件结构（`include_str!` 嵌入），可爱粉彩风格 + 动效。
+默认端口 27080，配置见 `[webui]` 段；示例配置用 `host = "127.0.0.1"`（仅本机可访问），省略 `[webui].host` 时代码缺省 `0.0.0.0`（所有网卡）；端口被占用时自动 +1 重试，最多 20 次，实际端口以启动日志输出的访问地址为准（日志按配置 host 原样打印）。多文件结构（`include_str!` 嵌入），可爱粉彩风格 + 动效。
 
 ### Token 鉴权
 
@@ -257,7 +277,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 | `/api/config/raw` | PUT | 更新原始 TOML 配置文本 | 是 |
 | `/api/download-progress` | GET | 下载进度 SSE 推送（Server-Sent Events） | 是 |
 | `/api/mirrors` | GET | 镜像健康状态（可用镜像列表、延迟） | 是 |
-| `/api/mirrors/select` | PUT | 手动指定镜像（空串恢复自动选择） | 是 |
+| `/api/mirrors/select` | PUT | 手动指定镜像（JSON body: `{mirror, mirror_type}`，`mirror_type` 取 `raw`/`release`；`mirror` 传空串恢复自动选择，清空时仍需提供 `mirror_type`） | 是 |
 | `/api/restart` | POST | 请求进程重启 | 是 |
 | `/api/restart-progress` | GET | 重启进度 SSE 推送 | 是 |
 
@@ -287,7 +307,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 ## 技术债务
 
-1. **测试覆盖不均**：宿主侧 82 个单元测试，集中在 webui（37 个）、message/history（4 个，摘要与增量游标）、message/napcat（5 个）、connection/sender（4 个）、plugin/loader（6 个，命名、失败原因与文件定位）、plugin/task（7 个，同名覆盖、按名取消、到期匹配、下次触发时间与日期修饰符）、plugin/manager（5 个，存活巡检、加载失败记录、未加载插件禁用与重载路径）、plugin/lifecycle（4 个，等待退出不持有管理器锁、超时结果明确、退出回调超时、无回调不等待）、plugin/sender（2 个）等；handler 仍无测试
+1. **测试覆盖不均**：宿主侧共 102 个单元测试（`src/` 下 `#[test]` / `#[tokio::test]` 统计），集中在 webui（46 个）、plugin/task（7 个，同名覆盖、按名取消、到期匹配、下次触发时间与日期修饰符）、plugin/loader（6 个，命名、失败原因与文件定位）、plugin/log_bridge（3 个，日志载荷解析与宿主格式重放）、message/napcat（5 个）、plugin/manager（5 个，存活巡检、加载失败记录、未加载插件禁用与重载路径）、message/history（4 个，摘要与增量游标）、connection/sender（4 个）、plugin/lifecycle（4 个，等待退出不持有管理器锁、超时结果明确、退出回调超时、无回调不等待）、plugin/sender（2 个）、plugin/runtime（2 个）、config（3 个）、connection/receiver（1 个）、plugin/bus（1 个）、plugin/dispatch（1 个）、plugin/version（1 个）、utils（7 个：logger 3、log_file 2、log_format 2）等；handler 仍无测试
 2. **错误处理不统一**：三种模式并存——`LNErr`/`Box<dyn Error>`/`String`，应统一为 `LNErr`
 3. **无 rustfmt/clippy 配置文件**：仓库已移除自动 CI 检查工作流（`.github/workflows/ci.yml`），保留 `.github/workflows/build.yml` 与 `.github/workflows/publish.yml` 用于 tag 构建与注册表发布；质量检查需本地手动执行 `cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings`，也还没有 `rustfmt.toml` / `clippy.toml` 去固定细粒度规则
 
@@ -313,6 +333,8 @@ extern "C" fn plugin_exit()  // 可选导出；宿主卸载前调用，未导出
 | `luo9_bus_wait_pop(topic, sub_id)` | 阻塞取消息（dead subscriber 返回 sentinel） |
 | `luo9_bus_free_string(ptr)` | 释放 bus 返回的字符串 |
 
+命令解析（`luo9_command_*`）、版本（`luo9_version`）与插件初始化（`luo9_init_subscribers`）等其余 FFI 函数见 [FFI 接口规范](docs/sdk/ffi-interface.md)。
+
 ## 依赖关系
 
 ```
@@ -332,8 +354,13 @@ Core 层极简：仅 `libc` 一个依赖。`serde`/`serde_json`/`libloading` 等
 | Rust | `luo9-bot/luo9_sdk_rust` | `luo9-bot/plugin-rust-example` | 完整（Bus + Command + Payload + Bot + Msg） |
 | C++ | `luo9-bot/luo9_sdk_cpp` | `luo9-bot/plugin-cpp-example` | 完成（Bus + Command + Payload + Bot + CommandMatcher） |
 | Python | `luo9-bot/luo9_sdk_python` | `luo9-bot/plugin-python-example` | 开发中（Bus + Command + Payload + Bot） |
+| Java | `luo9-bot/luo9_sdk_java` | `luo9-bot/plugin-java-example` | 开发中 |
+| Kotlin | `luo9-bot/luo9_sdk_kotlin` | `luo9-bot/plugin-kotlin-example` | 开发中 |
+| Go | `luo9-bot/luo9_sdk_go` | `luo9-bot/plugin-go-example` | 开发中 |
 
 所有 SDK 封装同一份 `luo9_core.dll` / `libluo9_core.so` 的 FFI 接口。插件样例均实现 `/echo`、`/task start`、`/task end` 指令。
+
+宿主还内置 `quickjs-plugin` 运行时，可直接运行 JavaScript 插件（入口为全局 `plugin_main()`）；官方 SDK 仓库列表暂未为 JavaScript 单列条目。以上状态口径与 README 的「插件开发 SDK」表一致。
 
 ## OneBot v11 事件支持
 
@@ -341,22 +368,32 @@ Core 层极简：仅 `libc` 一个依赖。`serde`/`serde_json`/`libloading` 等
 
 ### 消息事件 (PostType::Message / PostType::MessageSent)
 
+`Message` 结构体字段（见 `src/message/napcat.rs`）：
+
 | 字段 | 类型 | 说明 |
 |---|---|---|
+| `time` | u64 | 事件时间戳（秒） |
+| `self_id` | u64 | 机器人 QQ 号 |
+| `post_type` | String | 原始 `post_type`（`message` / `message_sent` 等） |
+| `message_type` | MsgType | `Private` / `Group` / `Other` |
+| `sub_type` | SubType | 子类型（见下方 SubType 完整列表） |
 | `message_id` | u64 | 消息 ID |
 | `message_seq` | Option<u64> | 消息序列号 |
 | `real_id` | Option<u64> | 真实消息 ID |
 | `real_seq` | Option<String> | 真实序列号 |
-| `message_type` | MsgType | `Private` / `Group` |
-| `sub_type` | SubType | `Friend` / `GroupTemp` / `Normal` / `Anonymous` 等 |
 | `user_id` | u64 | 发送者 QQ 号 |
 | `group_id` | Option<u64> | 群号（群消息时存在） |
-| `message` | Vec<MessageSegment> | 结构化消息段 |
-| `raw_message` | String | 原始消息文本（已解码 HTML 实体） |
+| `message` | String | CQ 码原文（由 `segments` 重新拼出，或直接取字符串消息） |
 | `font` | u32 | 字体 |
-| `sender` | Sender | 发送者信息（含 nickname, card, sex, age, area, level, role, title） |
-| `anonymous` | Option<Anonymous> | 匿名信息（群匿名消息时存在） |
+| `sender` | Sender | 发送者信息（含 user_id、nickname、card、sex、age、area、level、role、title） |
+| `anonymous` | Option<Anonymous> | 匿名信息（id、name、flag） |
 | `message_format` | String | 消息格式（array/string） |
+| `segments` | Vec<Segment> | 结构化消息段（`type` + `data`），未知段类型与参数原样保留 |
+| `signed_message_id` | Option<i64> | 有符号原始消息 ID（保留负数 ID） |
+| `target_id` | Option<u64> | 目标 QQ 号（发送对象等） |
+| `raw_event` | serde_json::Value | 完整原始事件（含 `message` 数组原文与未建模字段） |
+
+> 结构体没有 `raw_message` 字段：CQ 原文在 `message`，协议原始的 `raw_message` 保留在 `raw_event.raw_message`，原始 `message` 数组保留在 `raw_event.message`。
 
 ### 通知事件 (PostType::Notice)
 
@@ -404,3 +441,7 @@ Core 层极简：仅 `libc` 一个依赖。`serde`/`serde_json`/`libloading` 等
 **Notice 互动**: Poke, LuckyKing
 **Notice 荣誉**: Talkative, Performer, Emotion, Honor
 **Notice 其他**: InputStatus, Title, ProfileLike
+**其他/扩展**: GroupName, GrayTip, Disband
+**兜底**: None（未知或缺失的子类型）
+
+以上共 34 个变体；`SubType` 为手写 serde，序列化为小写/下划线字符串，无法识别的值反序列化为 `None`。

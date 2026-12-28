@@ -1,5 +1,7 @@
 # 部署
 
+> 需要 Rust 1.85+（项目使用 edition 2024）。
+
 ## 本地部署
 
 ### Windows
@@ -28,8 +30,9 @@ After=network.target
 [Service]
 Type=simple
 User=luo9
-WorkingDirectory=/opt/luo9_bot/rust
-ExecStart=/opt/luo9_bot/rust/target/release/luo9_bot
+WorkingDirectory=/opt/luo9_bot
+Environment=LUO9_CONFIG=/opt/luo9_bot/config/default.toml
+ExecStart=/opt/luo9_bot/target/release/luo9_bot
 Restart=always
 RestartSec=5
 
@@ -44,41 +47,46 @@ sudo systemctl start luo9-bot
 sudo journalctl -u luo9-bot -f  # 查看日志
 ```
 
+示例把仓库放在 `/opt/luo9_bot`，工作目录就是仓库根目录，配置默认读 `config/default.toml`、插件目录是 `plugins/`；`LUO9_CONFIG` 可以显式指定配置文件路径。
+
 ## Docker 部署
 
 ### Dockerfile
 
 ```dockerfile
-FROM rust:1.75 as builder
+FROM rust:1.85-bookworm AS builder
 WORKDIR /app
 COPY . .
 RUN cargo build --release
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y libssl3 ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y ca-certificates libssl3 && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY --from=builder /app/rust/target/release/luo9_bot .
-COPY --from=builder /app/rust/config ./config
-COPY --from=builder /app/rust/plugins ./plugins
+COPY --from=builder /app/target/release/luo9_bot .
+COPY --from=builder /app/config ./config
+RUN cp config/example.toml config/default.toml && mkdir -p plugins
 CMD ["./luo9_bot"]
 ```
+
+仓库根目录就是构建上下文，二进制在 `target/release/luo9_bot`，配置目录是 `config/`；仓库不跟踪 `plugins/`，镜像里先建一个空目录。默认构建只包含原生插件运行时，需要 `.py` / `.jar` / `.js` 插件时把构建命令换成 `cargo build --release --features "python-plugin,java-plugin,quickjs-plugin"`，并在运行镜像里补上对应的 Python / JVM 依赖。建议在仓库根目录放一个 `.dockerignore`，至少排除 `target/` 和 `.git/`，避免把本地构建产物打进构建上下文。
 
 ### docker-compose.yml
 
 ```yaml
-version: '3.8'
 services:
   luo9-bot:
     build: .
     container_name: luo9-bot
     restart: unless-stopped
     ports:
-      - "27001:27001"
-      - "27080:27080"
+      - "7000:7000"    # NapCat 反向 WS 接收端口（napcat.ws_client_port）
+      - "27080:27080"  # WebUI（webui.port）
     volumes:
       - ./config:/app/config
       - ./plugins:/app/plugins
 ```
+
+Compose 把容器的 7000（NapCat 反向 WS）和 27080（WebUI）映射到宿主机。容器里的 `ws_client_host` 要监听 `0.0.0.0`（`config/example.toml` 已是如此）；`ws_server_port = 3000` 是宿主主动连接 NapCat API 的出站端口，不需要映射，`ws_server_host` 要填容器能访问到的 NapCat 地址（NapCat 在宿主机时可用 `host.docker.internal`，或让服务使用 `network_mode: host`）。运行前在仓库根目录准备好 `config/default.toml`（从 `config/example.toml` 复制并填好 NapCat 信息）和 `plugins/` 目录。
 
 ## 反向代理（Nginx）
 

@@ -28,10 +28,10 @@ impl LoadFilter<'_> {
 }
 
 /// 宿主认识的全部插件扩展名：加载与 WebUI 扫描共用这一份口径
-pub const PLUGIN_EXTENSIONS: [&str; 5] = ["dll", "so", "py", "jar", "js"];
+const PLUGIN_EXTENSIONS: [&str; 5] = ["dll", "so", "py", "jar", "js"];
 
 /// 扩展名是否为宿主认识的插件类型（大小写不敏感）
-pub fn is_plugin_extension(ext: &str) -> bool {
+fn is_plugin_extension(ext: &str) -> bool {
     let ext = ext.trim_start_matches('.');
     PLUGIN_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
 }

@@ -432,7 +432,7 @@ impl PluginManager {
     }
 
     /// 获取所有插件统计信息
-    pub fn get_all_stats(&self) -> Vec<PluginStatsInfo> {
+    pub(crate) fn get_all_stats(&self) -> Vec<PluginStatsInfo> {
         self.plugin_infos
             .iter()
             .map(|p| {
@@ -463,7 +463,7 @@ impl PluginManager {
 
 /// 插件统计信息（用于 API 返回）
 #[derive(Debug, Clone, Serialize)]
-pub struct PluginStatsInfo {
+pub(crate) struct PluginStatsInfo {
     pub name: String,
     pub active: bool,
     pub message_count: u64,
