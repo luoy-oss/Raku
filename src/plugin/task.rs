@@ -272,7 +272,6 @@ pub fn start_task_receiver() -> (bus::TopicReceiver, tokio::task::JoinHandle<()>
 }
 
 fn handle_task(json: &str) {
-    debug!("[task] 收到消息: {}", json);
     let Ok(req) = serde_json::from_str::<serde_json::Value>(json) else {
         warn!("[task] JSON 解析失败: {}", json);
         return;

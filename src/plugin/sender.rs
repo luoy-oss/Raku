@@ -8,12 +8,11 @@ use luo9_sdk::{
 };
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Semaphore};
-use tracing::{debug, error, info};
+use tracing::{debug, error};
 
 static GLOBAL_SENDER: Mutex<Option<Sender>> = Mutex::const_new(None);
 pub async fn init_sender(sender: Sender) {
     *GLOBAL_SENDER.lock().await = Some(sender);
-    info!("bus 消息发送器已初始化");
 }
 pub async fn clear_sender() {
     *GLOBAL_SENDER.lock().await = None;

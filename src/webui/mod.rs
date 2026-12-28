@@ -352,6 +352,8 @@ pub async fn start(host: &str, port: u16, plugin_dir: String, config_token: Stri
         // 定时刷新
         let mut interval =
             tokio::time::interval(std::time::Duration::from_secs(MIRROR_CHECK_INTERVAL_SECS));
+        // interval 首 tick 立即触发；首次检查已在循环前执行，这里消费掉以免重复探测
+        interval.tick().await;
         loop {
             interval.tick().await;
             check_mirrors_health(&cache_for_check).await;
@@ -363,8 +365,6 @@ pub async fn start(host: &str, port: u16, plugin_dir: String, config_token: Stri
     background_tasks.spawn(async move {
         // 等待镜像健康检查完成
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-
-        info!("开始预加载插件测试版信息...");
 
         // 获取注册表
         let registry = match fetch_registry_for_state(&state_for_preload).await {
@@ -389,10 +389,7 @@ pub async fn start(host: &str, port: u16, plugin_dir: String, config_token: Stri
             }
 
             match fetch_beta_releases(&beta_cache_for_preload, &mirror_plan, &plugin.repo).await {
-                Ok(releases) => {
-                    if !releases.is_empty() {
-                        info!("预加载测试版: {} ({}个)", name, releases.len());
-                    }
+                Ok(_) => {
                     success += 1;
                 }
                 Err(e) => {

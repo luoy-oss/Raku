@@ -206,7 +206,6 @@ fn run_python_plugin(
             ];
             if let Some(sdk_dir) = sdk_candidates.iter().find(|sdk_dir| sdk_dir.exists()) {
                 let sdk_str = sdk_dir.to_string_lossy().to_string();
-                info!("[python] 已添加 SDK 路径: {}", sdk_str);
                 path.call_method1("insert", (0, sdk_str))?;
             }
 
@@ -217,7 +216,6 @@ fn run_python_plugin(
                 subs.iter()
                     .try_for_each(|(topic, &id)| py_subs.set_item(topic, id))?;
                 luo9_bus.call_method1("init_subscribers", (py_subs,))?;
-                info!("[python] 已注入 subscriber 映射: {:?}", subs);
             }
 
             // 加载插件模块
@@ -229,8 +227,6 @@ fn run_python_plugin(
 
             // 调用 plugin_main()
             let main_fn = plugin_mod.getattr("plugin_main")?;
-            info!("[python] 插件 {} 开始执行", plugin_name_owned);
-
             match main_fn.call0() {
                 Ok(_) => {
                     info!("[python] 插件 {} 已正常退出", plugin_name_owned);

@@ -1,5 +1,7 @@
 //! 插件注册表、GitHub Release 查询、版本解析与插件下载安装。
 
+use tracing::trace;
+
 use super::mirrors::*;
 use super::plugins::*;
 use super::*;
@@ -382,12 +384,9 @@ where
     let mut errors: Vec<String> = Vec::new();
     while let Some(result) = pending.next().await {
         match result {
-            Ok((url, value)) => {
-                info!("{source_label}命中来源: {}", url);
-                return Ok(value);
-            }
+            Ok((_, value)) => return Ok(value),
             Err(error) => {
-                debug!("{source_label}来源不可用: {}", error);
+                trace!("{source_label}来源不可用: {}", error);
                 errors.push(error);
             }
         }
@@ -780,7 +779,6 @@ pub(crate) async fn fetch_beta_releases(
         let cache_read = cache.read().await;
         if let Some(entry) = cache_read.get(repo) {
             if entry.fetched_at.elapsed().as_secs() < BETA_CACHE_TTL_SECS {
-                info!("命中测试版缓存: {} ({}条)", repo, entry.releases.len());
                 return Ok(entry.releases.clone());
             }
             entry.etag.clone()
@@ -792,12 +790,6 @@ pub(crate) async fn fetch_beta_releases(
     // 2. 并行请求镜像与直连，取最先成功的可用响应
     let original_url = format!("https://api.github.com/repos/{}/releases", repo);
     let urls = mirror_plan.request_urls(&original_url);
-    info!(
-        "正在获取测试版信息: {}（并行尝试 {} 个来源）",
-        original_url,
-        urls.len()
-    );
-
     enum ReleaseResponse {
         NotModified,
         Body {
@@ -853,7 +845,6 @@ pub(crate) async fn fetch_beta_releases(
     while let Some(result) = pending.next().await {
         match result {
             Ok((candidate, ReleaseResponse::NotModified)) => {
-                info!("GitHub API 304 Not Modified: {} ({})", repo, candidate);
                 let mut cache_write = cache.write().await;
                 if let Some(entry) = cache_write.get_mut(repo) {
                     entry.fetched_at = std::time::Instant::now();
@@ -862,18 +853,16 @@ pub(crate) async fn fetch_beta_releases(
                 errors.push(format!("上游返回 304，但本地没有可用缓存 ({candidate})"));
             }
             Ok((
-                candidate,
+                _candidate,
                 ReleaseResponse::Body {
                     releases: all_releases,
                     etag,
                 },
             )) => {
-                info!("测试版信息命中来源: {} ({})", repo, candidate);
                 let beta_releases: Vec<GitHubRelease> = all_releases
                     .into_iter()
                     .filter(|r| r.prerelease && !r.draft)
                     .collect();
-                info!("过滤后 {} 个测试版 releases: {}", beta_releases.len(), repo);
                 let mut cache_write = cache.write().await;
                 cache_write.insert(
                     repo.to_string(),
@@ -889,7 +878,7 @@ pub(crate) async fn fetch_beta_releases(
                 if status == 403 {
                     saw_rate_limit = true;
                 }
-                debug!("测试版来源不可用: {}", error);
+                trace!("测试版来源不可用: {}", error);
                 errors.push(error);
             }
         }

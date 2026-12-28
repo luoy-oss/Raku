@@ -353,17 +353,10 @@ fn run_quickjs_plugin(
                 .set("__luo9_subscribers", subs_obj)
                 .map_err(|e| format!("设置 __luo9_subscribers 失败: {}", e))?;
 
-            info!(
-                "[quickjs] 已注册 __luo9_core FFI 绑定，subscriber: {:?}",
-                subscriber_ids
-            );
-
             // ── 加载并执行插件脚本 ───────────────────────────────────
 
             let script = std::fs::read_to_string(plugin_path)
                 .map_err(|e| format!("读取插件文件失败: {}", e))?;
-
-            info!("[quickjs] 插件 {} 开始执行", plugin_name);
 
             ctx.eval::<(), _>(script.as_str())
                 .map_err(|e| format!("执行插件脚本失败: {}", e))?;
