@@ -598,6 +598,61 @@ async fn fetch_beta_releases_uses_mirrored_api_and_caches() {
     handle.await.unwrap();
 }
 
+#[test]
+fn version_cmp_orders_semver_and_numeric_prerelease_parts() {
+    let mut versions = vec![
+        "5.3.0-beta.9",
+        "5.3.0-beta.8",
+        "5.3.0-beta.11",
+        "5.3.0-beta.10",
+        "5.3.0-beta.2",
+        "5.2.3-beta.24",
+        "5.3.0",
+        "5.2.3",
+    ];
+    versions.sort_by(|left, right| version_cmp(right, left));
+    assert_eq!(
+        versions,
+        vec![
+            "5.3.0",
+            "5.3.0-beta.11",
+            "5.3.0-beta.10",
+            "5.3.0-beta.9",
+            "5.3.0-beta.8",
+            "5.3.0-beta.2",
+            "5.2.3",
+            "5.2.3-beta.24",
+        ]
+    );
+    assert_eq!(
+        version_cmp("v5.3.0-beta.11", "5.3.0-beta.9"),
+        std::cmp::Ordering::Greater
+    );
+}
+
+#[tokio::test]
+async fn fetch_beta_releases_sorts_newest_version_first() {
+    let body = r#"[{"tag_name":"v5.3.0-beta.9","name":"beta","prerelease":true,"draft":false,"published_at":"2026-01-01T00:00:00Z","assets":[{"name":"demo.dll","browser_download_url":"https://example.invalid/demo.dll","size":1}]},{"tag_name":"v5.3.0-beta.8","name":"beta","prerelease":true,"draft":false,"published_at":"2026-01-01T00:00:00Z","assets":[{"name":"demo.dll","browser_download_url":"https://example.invalid/demo.dll","size":1}]},{"tag_name":"v5.3.0-beta.7","name":"beta","prerelease":true,"draft":false,"published_at":"2026-01-01T00:00:00Z","assets":[{"name":"demo.dll","browser_download_url":"https://example.invalid/demo.dll","size":1}]},{"tag_name":"v5.3.0-beta.11","name":"beta","prerelease":true,"draft":false,"published_at":"2026-01-01T00:00:00Z","assets":[{"name":"demo.dll","browser_download_url":"https://example.invalid/demo.dll","size":1}]},{"tag_name":"v5.3.0-beta.10","name":"beta","prerelease":true,"draft":false,"published_at":"2026-01-01T00:00:00Z","assets":[{"name":"demo.dll","browser_download_url":"https://example.invalid/demo.dll","size":1}]}]"#;
+    let (base, handle) = spawn_http_server(body, 0).await;
+    let cache = Arc::new(RwLock::new(HashMap::new()));
+    let mirror_plan = MirrorPlan::Auto(vec![format!("{base}/")]);
+    let releases = fetch_beta_releases(&cache, &mirror_plan, "luo9-bot/demo-sorted")
+        .await
+        .unwrap();
+    let tags: Vec<&str> = releases.iter().map(|r| r.tag_name.as_str()).collect();
+    assert_eq!(
+        tags,
+        vec![
+            "v5.3.0-beta.11",
+            "v5.3.0-beta.10",
+            "v5.3.0-beta.9",
+            "v5.3.0-beta.8",
+            "v5.3.0-beta.7",
+        ]
+    );
+    handle.await.unwrap();
+}
+
 // ── 来源正文校验与来源竞争测试 ───────────────────────────────
 
 #[tokio::test]

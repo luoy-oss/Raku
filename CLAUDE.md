@@ -307,7 +307,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 ## 技术债务
 
-1. **测试覆盖不均**：宿主侧共 102 个单元测试（`src/` 下 `#[test]` / `#[tokio::test]` 统计），集中在 webui（46 个）、plugin/task（7 个，同名覆盖、按名取消、到期匹配、下次触发时间与日期修饰符）、plugin/loader（6 个，命名、失败原因与文件定位）、plugin/log_bridge（3 个，日志载荷解析与宿主格式重放）、message/napcat（5 个）、plugin/manager（5 个，存活巡检、加载失败记录、未加载插件禁用与重载路径）、message/history（4 个，摘要与增量游标）、connection/sender（4 个）、plugin/lifecycle（4 个，等待退出不持有管理器锁、超时结果明确、退出回调超时、无回调不等待）、plugin/sender（2 个）、plugin/runtime（2 个）、config（3 个）、connection/receiver（1 个）、plugin/bus（1 个）、plugin/dispatch（1 个）、plugin/version（1 个）、utils（7 个：logger 3、log_file 2、log_format 2）等；handler 仍无测试
+1. **测试覆盖不均**：宿主侧共 104 个单元测试（`src/` 下 `#[test]` / `#[tokio::test]` 统计），集中在 webui（48 个）、plugin/task（7 个，同名覆盖、按名取消、到期匹配、下次触发时间与日期修饰符）、plugin/loader（6 个，命名、失败原因与文件定位）、plugin/log_bridge（3 个，日志载荷解析与宿主格式重放）、message/napcat（5 个）、plugin/manager（5 个，存活巡检、加载失败记录、未加载插件禁用与重载路径）、message/history（4 个，摘要与增量游标）、connection/sender（4 个）、plugin/lifecycle（4 个，等待退出不持有管理器锁、超时结果明确、退出回调超时、无回调不等待）、plugin/sender（2 个）、plugin/runtime（2 个）、config（3 个）、connection/receiver（1 个）、plugin/bus（1 个）、plugin/dispatch（1 个）、plugin/version（1 个）、utils（7 个：logger 3、log_file 2、log_format 2）等；handler 仍无测试
 2. **错误处理不统一**：三种模式并存——`LNErr`/`Box<dyn Error>`/`String`，应统一为 `LNErr`
 3. **无 rustfmt/clippy 配置文件**：仓库已移除自动 CI 检查工作流（`.github/workflows/ci.yml`），保留 `.github/workflows/build.yml` 与 `.github/workflows/publish.yml` 用于 tag 构建与注册表发布；质量检查需本地手动执行 `cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings`，也还没有 `rustfmt.toml` / `clippy.toml` 去固定细粒度规则
 
