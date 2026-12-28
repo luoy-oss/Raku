@@ -2,7 +2,7 @@
 
 pub use luo9_sdk::bus::Bus;
 use luo9_sdk::bus::BusError;
-use tracing::{error, info, warn};
+use tracing::{error, warn};
 
 pub const TOPIC_MESSAGE: &str = "luo9_message";
 pub const TOPIC_META_EVENT: &str = "luo9_meta_event";
@@ -38,11 +38,6 @@ impl TopicReceiver {
             .subscribe()
             .unwrap_or_else(|e| panic!("订阅 {} topic 失败: {:?}", topic_name, e));
         let handle = tokio::spawn(async move {
-            info!(
-                "bus 接收器已启动: topic={}, subscriber_id={}",
-                topic_name, sub_id
-            );
-
             loop {
                 let result =
                     tokio::task::spawn_blocking(move || Bus::topic(topic_name).wait_pop(sub_id))

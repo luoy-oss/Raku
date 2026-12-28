@@ -164,13 +164,14 @@ pub fn init(level: &str, log_dir: &str, max_bytes: u64) {
             }
         };
 
-        // 屏蔽第三方网络库的 debug 日志
+        // 屏蔽第三方网络库与底层握手日志的 debug/info 噪声
         let filter = [
             "reqwest",
             "h2",
             "hyper_util",
             "rustls_platform_verifier",
             "rustls",
+            "log",
         ]
         .into_iter()
         .fold(EnvFilter::new(level), |filter, noisy| {

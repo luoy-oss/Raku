@@ -373,7 +373,6 @@ impl PluginLoader {
 
     /// 为插件在各 topic 上创建 subscriber
     pub(crate) fn create_subscribers(plugin_name: &str) -> HashMap<String, usize> {
-        info!("[loader] 为插件 {} 创建 subscriber...", plugin_name);
         let topics = [
             TOPIC_MESSAGE,
             TOPIC_NOTICE,
@@ -382,33 +381,16 @@ impl PluginLoader {
             TOPIC_TASK,
             TOPIC_SEND,
         ];
-        let ids = topics
+        topics
             .into_iter()
-            .filter_map(|topic| {
-                info!("[loader] 插件 {} 尝试订阅 topic: {}", plugin_name, topic);
-                match Bus::topic(topic).subscribe() {
-                    Ok(id) => {
-                        info!(
-                            "[loader] 插件 {} 订阅成功: {} -> id={}",
-                            plugin_name, topic, id
-                        );
-                        Some((topic.to_string(), id))
-                    }
-                    Err(e) => {
-                        error!(
-                            "[loader] 插件 {} 订阅失败: {} -> {:?}",
-                            plugin_name, topic, e
-                        );
-                        None
-                    }
+            .filter_map(|topic| match Bus::topic(topic).subscribe() {
+                Ok(id) => Some((topic.to_string(), id)),
+                Err(e) => {
+                    error!("为插件 {} 订阅 {} 失败: {:?}", plugin_name, topic, e);
+                    None
                 }
             })
-            .collect();
-        info!(
-            "[loader] 插件 {} 最终 subscriber_ids: {:?}",
-            plugin_name, ids
-        );
-        ids
+            .collect()
     }
 
     /// 宿主认识的文件都要被扫描到：feature 未启用也照样列出来，

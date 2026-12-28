@@ -113,8 +113,6 @@ fn run_jvm_plugin(plugin_path: &Path, plugin_name: &str, _subscriber_ids: &HashM
     let separator = if cfg!(windows) { ";" } else { ":" };
     let classpath = classpath_parts.join(separator);
     let classpath_opt = format!("-Djava.class.path={}", classpath);
-    info!("[jvm] classpath: {}", classpath);
-
     // 创建 JVM
     let jvm_args = match InitArgsBuilder::new().option(&classpath_opt).build() {
         Ok(args) => args,
@@ -159,8 +157,6 @@ fn run_jvm_plugin(plugin_path: &Path, plugin_name: &str, _subscriber_ids: &HashM
                 return;
             }
         };
-
-        info!("[jvm] 插件 {} 开始执行", plugin_name);
 
         // 调用 plugin_main()
         unsafe {

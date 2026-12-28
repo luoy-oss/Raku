@@ -151,18 +151,7 @@ impl NativeRuntime {
                         task_sub_id: subscriber_ids.get(TOPIC_TASK).copied().unwrap_or(0) as i32,
                         send_sub_id: subscriber_ids.get(TOPIC_SEND).copied().unwrap_or(0) as i32,
                     };
-                    info!(
-                        "[native] 插件 {} 传递 subscriber 映射: msg={}, notice={}, meta={}, request={}, task={}, send={}",
-                        plugin_name,
-                        subs.message_sub_id,
-                        subs.notice_sub_id,
-                        subs.meta_event_sub_id,
-                        subs.request_sub_id,
-                        subs.task_sub_id,
-                        subs.send_sub_id
-                    );
                     init_fn(&subs);
-                    info!("插件 {} 已初始化 subscriber 映射", plugin_name);
                 }
                 Err(_) => {
                     warn!(
@@ -181,8 +170,6 @@ impl NativeRuntime {
                         return;
                     }
                 };
-
-            info!("插件 {} 线程启动", plugin_name);
 
             // 入口是 extern "C" 函数：Rust 在 C ABI 边界遇到 panic 会直接 abort，
             // catch_unwind 永远拿不到插件内部的 panic，所以这里不再假装兜住它。

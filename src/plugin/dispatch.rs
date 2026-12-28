@@ -6,7 +6,7 @@
 
 use std::sync::RwLock;
 use std::time::Instant;
-use tracing::{debug, error, info};
+use tracing::{debug, error};
 
 use super::bus::Bus;
 use super::data::PluginData;
@@ -34,25 +34,7 @@ type StatsRecorder = fn(&mut PluginManager, &str, u64);
 pub fn update_dispatch_list(entries: Vec<DispatchEntry>) {
     match DISPATCH_LIST.write() {
         Ok(mut list) => {
-            info!("[dispatch] 分发列表更新，共 {} 个活跃插件:", entries.len());
-            entries.iter().for_each(|entry| {
-                let msg = entry
-                    .message_sub_id
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "无".into());
-                let notice = entry
-                    .notice_sub_id
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "无".into());
-                let meta = entry
-                    .meta_event_sub_id
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "无".into());
-                info!(
-                    "  - {} (priority={}, block={}, msg_sub={}, notice_sub={}, meta_sub={})",
-                    entry.name, entry.priority, entry.block_enabled, msg, notice, meta
-                );
-            });
+            debug!("[dispatch] 分发列表更新: {} 个活跃插件", entries.len());
             *list = entries;
         }
         Err(e) => {
@@ -91,10 +73,6 @@ fn dispatch_payload(
         match Bus::topic(topic).publish_to(payload, &[sub_id]) {
             Ok(()) => {
                 let elapsed = start.elapsed().as_micros() as u64;
-                info!(
-                    "[dispatch] 已分发{}到 {} (sub_id={}, priority={}, 耗时={}μs)",
-                    label, entry.name, sub_id, entry.priority, elapsed
-                );
                 if let Ok(mut manager) = GLOBAL_PLUGIN_MANAGER.try_lock() {
                     record_stats(&mut manager, &entry.name, elapsed);
                 }
@@ -112,7 +90,7 @@ fn dispatch_payload(
 
         // 该插件启用了阻断：后续插件不再收到这条事件
         if entry.block_enabled {
-            info!("[dispatch] 插件 {} 启用了阻断，停止后续分发", entry.name);
+            debug!("[dispatch] 插件 {} 启用了阻断，停止后续分发", entry.name);
             break;
         }
     }

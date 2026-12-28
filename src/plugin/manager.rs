@@ -89,13 +89,11 @@ impl PluginManager {
 
     /// 注册插件信息
     pub fn register_plugin(&mut self, info: PluginInfo) {
-        info!("插件 #{} ({}) 已注册", info.id, info.name);
         self.plugin_infos.push(info);
     }
 
     /// 注册插件句柄
     pub fn register_handle(&mut self, handle: PluginHandle) {
-        info!("插件 {} 句柄已注册", handle.name);
         self.handles.insert(handle.name.clone(), handle);
     }
 
@@ -141,7 +139,6 @@ impl PluginManager {
     pub fn update_plugin_version(&mut self, name: &str, version: &str) {
         if let Some(info) = self.plugin_infos.iter_mut().find(|p| p.name == name) {
             info.version = version.to_string();
-            info!("插件 #{} ({}) 版本更新为: {}", info.id, info.name, version);
         }
     }
 
@@ -520,8 +517,6 @@ pub async fn init_global_manager(
             handle
         })
         .for_each(|handle| manager.register_handle(handle));
-
-    info!("全局插件管理器初始化完成");
 }
 
 #[cfg(test)]

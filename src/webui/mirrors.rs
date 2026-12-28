@@ -142,8 +142,6 @@ impl MirrorPlan {
 
 /// 并行检查所有镜像的连通性，按延迟排序
 pub(crate) async fn check_mirrors_health(cache: &Arc<RwLock<Option<MirrorCache>>>) {
-    info!("开始镜像健康检查...");
-
     let client = match http_client(std::time::Duration::from_secs(HTTP_TIMEOUT_SECS)) {
         Ok(client) => client,
         Err(error) => {
@@ -192,7 +190,7 @@ pub(crate) async fn check_mirrors_health(cache: &Arc<RwLock<Option<MirrorCache>>
         last_check: std::time::Instant::now(),
     });
 
-    info!(
+    debug!(
         "镜像健康检查完成: raw {}/{} 可用, release {}/{} 可用",
         raw_count,
         GITHUB_RAW_MIRRORS.len(),

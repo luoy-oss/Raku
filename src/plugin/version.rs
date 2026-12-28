@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 use tokio::sync::{Mutex, mpsc};
-use tracing::{debug, error, info, warn};
+use tracing::{error, info, warn};
 
 use super::bus;
 use super::manager::{GLOBAL_PLUGIN_MANAGER, PluginManager};
@@ -30,8 +30,6 @@ async fn query_versions_with(manager: &Mutex<PluginManager>, timeout: Duration) 
             let _ = tx.send(json);
         }
     });
-    info!("[version] 已订阅版本响应 topic");
-
     // 2. 发布查询
     let query = r#"{"action":"query"}"#;
     if let Err(e) = bus::Bus::topic(bus::TOPIC_VERSION).publish(query) {
@@ -39,13 +37,10 @@ async fn query_versions_with(manager: &Mutex<PluginManager>, timeout: Duration) 
         receiver.shutdown().await;
         return;
     }
-    info!("[version] 已发布版本查询，等待插件响应...");
-
     // 3. 收集响应（带超时）；超时后停止接收器，避免残留订阅或接收线程
     let mut responded = 0u32;
     let collect = async {
         while let Some(json) = rx.recv().await {
-            debug!("[version] 收到响应: {}", json);
             match serde_json::from_str::<serde_json::Value>(&json) {
                 Ok(resp) => {
                     let action = resp["action"].as_str().unwrap_or("");
