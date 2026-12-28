@@ -21,6 +21,7 @@ Bus 是洛玖的核心通信机制。所有消息——不管是 QQ 消息、通
 | `luo9_send` | 插件 → 宿主 | 请求发送消息 |
 | `luo9_sent` | 宿主 → 插件 | 发送成功回执（`{"Sent": {...}}`） |
 | `luo9_api_response` | 宿主 → 插件 | NapCat API 查询结果（`{"ApiResponse": {...}}`） |
+| `luo9_log` | 插件 → 宿主 | 统一日志（`{"level":"...","source":"...","message":"..."}`） |
 | `luo9_version` | 宿主 → 插件 | 版本查询 |
 | `luo9_version_reply` | 插件 → 宿主 | 版本响应 |
 
@@ -66,6 +67,19 @@ Bus::topic("luo9_send").publish(r#"{"action":{"send_group_msg":{"group_id":123,"
 // 只发给指定的 subscriber
 Bus::topic("luo9_message").publish_to("targeted_msg", &[1, 3, 5])?;
 ```
+
+### 统一日志
+
+插件不需要自己订阅日志 topic，只需向 `luo9_log` 发布结构化日志，宿主会并入自己的日志管线（控制台与 WebUI 日志页）：
+
+```rust
+use luo9_sdk::log;
+
+log::info("my_plugin::worker", "后台任务启动");
+luo9_sdk::log_warn!("配置缺失，使用默认值: {}", "model");
+```
+
+线协议：`{"level":"info","source":"模块路径","message":"文本"}`；Rust SDK 的 `log_info!` 等宏会把 `source` 设为调用点 `module_path!()`。宿主用 `[logging].level` 统一过滤。
 
 ## 性能
 

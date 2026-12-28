@@ -71,6 +71,19 @@ SDK 同步查询请在插件工作线程使用 `luo9_sdk::napcat::ApiClient`。
 的完整查询链路，以及错误回传和消息段兼容。真实 QQ 权限及 NapCat 版本行为仍需
 在实际部署环境确认。参考 [NapCat 官方文档](https://napneko.github.io/onebot/api)。
 
+### 统一日志
+
+Rust SDK 提供统一的日志接口（`luo9_sdk::log` 模块与 `log_info!` 等宏），插件把
+`{"level":"...","source":"...","message":"..."}` 发布到 `luo9_log`；宿主后台接收器
+解析后按同一 tracing 格式重放，控制台与 WebUI「日志」页因此同时显示本体和插件日志：
+
+```text
+时间 级别 plugin: [来源模块] 消息
+```
+
+`plugin_ai_chat` 已通过一层 tracing 转发层接入，原有插件日志文件继续保留；未接入新接口的
+插件行为不变，发布失败静默忽略，不新增配置项与 FFI 符号。
+
 ### 插件存活巡检
 
 插件线程可能在没有任何告警的情况下结束：`plugin_main` 自己返回，或者嵌入式运行时的 panic 被 `catch_unwind` 捕获

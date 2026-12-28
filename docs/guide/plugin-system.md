@@ -80,6 +80,16 @@ Cron 表达式是 6 字段格式：`秒 分 时 日 月 周`，支持 `? L W #` 
 
 宿主在插件加载完成后向 `luo9_version` 发布 `{"action":"query"}`，插件在 `luo9_version_reply` 回 `{"action":"response","name":"...","version":"..."}`。宿主等 5 秒，没响应的插件在 WebUI 里显示 `Unknown`。
 
+## 插件日志
+
+插件把结构化日志发布到 `luo9_log` topic，宿主后台接收器把它按同一格式并入自己的日志管线（控制台与 WebUI「日志」页）：
+
+```json
+{"level":"info","source":"my_plugin::worker","message":"任务启动"}
+```
+
+Rust SDK 提供 `luo9_sdk::log` 模块与 `log_info!` 等宏，`source` 默认取调用点 `module_path!()`。宿主输出 `时间 级别 plugin: [source] message`，并继续使用 `[logging].level` 过滤。无法解析的载荷只记 debug；不使用该接口的插件不受影响。`plugin_ai_chat` 的 tracing 订阅通过转发层自动接入，原有文件日志保留。
+
 ## 热重载
 
 更新插件不用停机器人：

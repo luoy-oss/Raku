@@ -61,6 +61,7 @@
 | `luo9_send` | 插件 → 宿主 | 请求发送消息或查询 |
 | `luo9_sent` | 宿主 → 插件 | 发送成功回执（`{"Sent": {...}}`） |
 | `luo9_api_response` | 宿主 → 插件 | NapCat API 查询结果（`{"ApiResponse": {...}}`） |
+| `luo9_log` | 插件 → 宿主 | 统一日志（`{"level":"...","source":"...","message":"..."}`） |
 | `luo9_version` | 宿主 → 插件 | 版本查询 |
 | `luo9_version_reply` | 插件 → 宿主 | 版本响应 |
 

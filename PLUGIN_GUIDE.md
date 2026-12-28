@@ -432,6 +432,31 @@ Cron 是 6 字段格式：`秒 分 时 日 月 周`，支持 `* ? - , / L W #`�
 
 ---
 
+## 统一日志
+
+宿主为插件日志提供统一通道 `luo9_log`。Rust SDK 的 `luo9_sdk::log` 模块（`log::info` / `log::warn` 等函数与 `log_info!` / `log_warn!` 等宏）会把日志以结构化 JSON 发布到这个 topic：
+
+```rust
+use luo9_sdk::log;
+
+log::info("my_plugin::worker", "后台任务启动");
+luo9_sdk::log_warn!("配置缺失，使用默认值: {}", "model");
+```
+
+线协议只有三个字段：
+
+```json
+{"level":"warn","source":"my_plugin::worker","message":"配置缺失"}
+```
+
+- `level` 取 `trace` / `debug` / `info` / `warn` / `error`，宿主按级别并入自己的 tracing 管线；
+- `source` 是来源模块路径，宏默认取调用点 `module_path!()`；
+- 宿主在控制台与 WebUI「日志」页输出 `时间 级别 plugin: [source] message`，与本体日志使用同一份日志缓冲与 `[logging].level` 过滤。
+- 其他语言没有 SDK 日志封装时，直接向 `luo9_log` 发布同样结构的 JSON 即可；无法解析的载荷只记 debug，发布失败在插件侧静默忽略。
+- 不使用该接口的插件行为不变；`plugin_ai_chat` 的现有 tracing 管线通过转发层自动同步到宿主，原有的 `ai_chat.log` 文件日志继续保留。
+
+---
+
 ## WebUI 管理
 
 WebUI 访问地址以启动日志为准（示例配置 `host = "127.0.0.1"`，地址是 `http://127.0.0.1:27080?token=xxxxx`，仅本机可访问；省略 `[webui].host` 时代码缺省 `0.0.0.0`（所有网卡），日志会打印 `http://0.0.0.0:27080?...`），插件页支持：

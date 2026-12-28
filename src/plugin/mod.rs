@@ -6,6 +6,7 @@ pub mod embedded;
 pub mod handle;
 pub mod lifecycle;
 pub mod loader;
+pub mod log_bridge;
 pub mod manager;
 pub mod native_runtime;
 pub mod runtime;
@@ -80,7 +81,11 @@ fn start_background_tasks() {
 
     let (task_receiver, scheduler) = task::start_task_receiver();
     let mut tasks = lock_background_tasks();
-    tasks.receivers = vec![task_receiver, sender::start_send_receiver()];
+    tasks.receivers = vec![
+        task_receiver,
+        sender::start_send_receiver(),
+        log_bridge::start(),
+    ];
     tasks.scheduler = Some(scheduler);
     tasks.watchdog = Some(watchdog::start());
 }
