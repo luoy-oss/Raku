@@ -175,7 +175,7 @@ data: {"plugin_name":"example","status":"success","message":"安装成功","prog
 
 ### GET /api/logs
 
-增量获取日志（`?after=N`）。
+增量获取日志（`?after=N`）。`entries[].text` 是完整行文本，格式为 `[HH:MM:SS.mmm] [E/W/I/D/T] 目标: 消息`（如 `[14:30:45.123] [I] plugin: [来源模块] 消息`），行内不重复日期；日期时间在宿主日志文件名 `luo9-YYYYMMDD-HHMMSS-毫秒.log` 中。
 
 ### GET /api/messages
 

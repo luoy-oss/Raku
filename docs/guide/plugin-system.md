@@ -88,7 +88,7 @@ Cron 表达式是 6 字段格式：`秒 分 时 日 月 周`，支持 `? L W #` 
 {"level":"info","source":"my_plugin::worker","message":"任务启动"}
 ```
 
-Rust SDK 提供 `luo9_sdk::log` 模块与 `log_info!` 等宏，`source` 默认取调用点 `module_path!()`。宿主输出 `时间 级别 plugin: [source] message`，并继续使用 `[logging].level` 过滤。无法解析的载荷只记 debug；不使用该接口的插件不受影响。`plugin_ai_chat` 的 tracing 订阅通过转发层自动接入，原有文件日志保留。
+Rust SDK 提供 `luo9_sdk::log` 模块与 `log_info!` 等宏，`source` 默认取调用点 `module_path!()`。宿主输出 `[HH:MM:SS.mmm] [W] plugin: [source] message`（级别为 `E/W/I/D/T`），并继续使用 `[logging].level` 过滤；宿主日志文件按启动时刻命名 `luo9-YYYYMMDD-HHMMSS-毫秒.log`，行内不重复日期。无法解析的载荷只记 debug；不使用该接口的插件不受影响。`plugin_ai_chat` 的 tracing 订阅通过转发层自动接入，原有文件日志保留。
 
 ## 热重载
 

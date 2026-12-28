@@ -16,6 +16,10 @@ token = "token"
 
 [logging]
 level = "info"
+# 日志文件目录；按启动时刻生成 luo9-YYYYMMDD-HHMMSS-毫秒.log
+dir = "logs"
+# 单个日志文件上限（字节），超过后轮转为 .1 并新建同名文件；0 表示不轮转
+max_bytes = 33554432
 
 [plugins]
 # 是否启动插件系统；false 时完全不加载任何插件

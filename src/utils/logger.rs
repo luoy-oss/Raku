@@ -1,21 +1,27 @@
-//! 运行日志的内存环形缓冲：给 WebUI「日志」页提供可增量读取的行
+//! 运行日志系统：控制台 + 内存环形缓冲（WebUI）+ 按启动时刻命名的日志文件
 //!
-//! 这里只有一个不变量：**每行带一个单调递增的 seq**。WebUI 记住最后看到的 seq，
-//! 下次带 `after=<seq>` 取增量。旧实现拿"缓冲区下标"当游标：容量满 500 行之后
-//! `total` 恒等于 500、`after < total` 恒为 false，日志页从此再也不刷新。
+//! 内存缓冲只有一个不变量：**每行带一个单调递增的 seq**。WebUI 记住最后看到的 seq，
+//! 下次带 `after=<seq>` 取增量；一次 write 不等于一行，按 `\n` 切分并保留半行。
 //!
-//! 另一件事是"一次 write 不等于一行"：tracing 的 writer 拿到的是不完整的一段，
-//! 所以这里按 `\n` 切分并保留半行——堆栈与多行消息不会塌成一行。
+//! 日志行格式统一为 `[HH:MM:SS.mmm] [I/W/E/D/T] 目标: 消息`：行内不重复日期，
+//! 日期时间由启动时生成的日志文件名 `luo9-YYYYMMDD-HHMMSS-毫秒.log` 携带。
+//! 日志文件目录与单文件上限来自 `[logging].dir` / `[logging].max_bytes`。
 
 use std::collections::VecDeque;
-use std::io::Write;
-use std::sync::{Mutex, MutexGuard, Once};
+use std::io::{IsTerminal, Write};
+use std::sync::{Mutex, MutexGuard, Once, OnceLock};
 
 use tracing_subscriber::filter::EnvFilter;
 use tracing_subscriber::fmt;
 
+use super::log_file::LogFile;
+use super::log_format::CompactLogFormat;
+
 /// 确保日志系统只初始化一次
 static INIT: Once = Once::new();
+
+/// 本次启动的日志文件；打开失败时为空，只保留控制台与内存缓冲
+static LOG_FILE: OnceLock<LogFile> = OnceLock::new();
 
 /// 保留的日志行数：够排一次现场，又不会把内存吃满
 const MAX_LOG_LINES: usize = 1000;
@@ -95,7 +101,7 @@ pub fn snapshot(after: Option<u64>) -> (Vec<LogLine>, u64) {
 }
 
 /// 去除 ANSI 转义序列
-fn strip_ansi(s: &str) -> String {
+pub(super) fn strip_ansi(s: &str) -> String {
     let mut result = String::with_capacity(s.len());
     let mut chars = s.chars();
     while let Some(c) = chars.next() {
@@ -113,15 +119,18 @@ fn strip_ansi(s: &str) -> String {
     result
 }
 
-/// 同时写入 stdout 和全局缓冲区的 writer
+/// 同时写入 stdout、日志文件和全局缓冲区的 writer
 struct GlobalWriter;
 
 impl Write for GlobalWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        // 缓冲区存储纯文本（去掉 ANSI 颜色码）
         let text = String::from_utf8_lossy(buf);
+        // 内存缓冲与日志文件存储去色后的纯文本
         push_chunk(&text);
-        // 终端输出带颜色的原始内容
+        if let Some(file) = LOG_FILE.get() {
+            file.write_chunk(&text);
+        }
+        // 终端输出保留颜色（非终端时订阅器本身关闭 ANSI）
         std::io::stdout().write(buf)
     }
 
@@ -141,8 +150,20 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for GlobalWriterMaker {
     }
 }
 
-pub fn init(level: &str) {
+/// 初始化日志系统：控制台、内存缓冲与日志文件
+pub fn init(level: &str, log_dir: &str, max_bytes: u64) {
     INIT.call_once(|| {
+        let log_file = match LogFile::create(log_dir, max_bytes) {
+            Ok(file) => {
+                let _ = LOG_FILE.set(file);
+                LOG_FILE.get().map(|file| file.path().to_path_buf())
+            }
+            Err(error) => {
+                eprintln!("日志文件不可用，仅输出到控制台与 WebUI 缓冲: {error}");
+                None
+            }
+        };
+
         // 屏蔽第三方网络库的 debug 日志
         let filter = [
             "reqwest",
@@ -158,15 +179,27 @@ pub fn init(level: &str) {
 
         let init_result = fmt::Subscriber::builder()
             .with_env_filter(filter)
-            .with_target(true)
-            .with_thread_ids(true)
-            .with_ansi(true)
+            .with_ansi(std::io::stdout().is_terminal())
+            .event_format(CompactLogFormat)
             .with_writer(GlobalWriterMaker)
             .try_init();
 
         match init_result {
-            Ok(()) => tracing::info!("日志系统已初始化，级别: {}", level),
-            Err(error) => eprintln!("日志系统已由其他组件初始化，跳过重复初始化: {}", error),
+            Ok(()) => match log_file {
+                Some(path) => {
+                    tracing::info!(
+                        "日志系统已初始化，级别: {}，日志文件: {}",
+                        level,
+                        path.display()
+                    );
+                }
+                None => {
+                    tracing::info!("日志系统已初始化，级别: {}（未启用日志文件）", level);
+                }
+            },
+            Err(error) => {
+                eprintln!("日志系统已由其他组件初始化，跳过重复初始化: {}", error);
+            }
         }
     });
 }

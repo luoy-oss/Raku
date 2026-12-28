@@ -451,7 +451,8 @@ luo9_sdk::log_warn!("配置缺失，使用默认值: {}", "model");
 
 - `level` 取 `trace` / `debug` / `info` / `warn` / `error`，宿主按级别并入自己的 tracing 管线；
 - `source` 是来源模块路径，宏默认取调用点 `module_path!()`；
-- 宿主在控制台与 WebUI「日志」页输出 `时间 级别 plugin: [source] message`，与本体日志使用同一份日志缓冲与 `[logging].level` 过滤。
+- 宿主在控制台、WebUI「日志」页与当日日志文件输出 `[HH:MM:SS.mmm] [W] plugin: [source] message`（级别为单字母 `E/W/I/D/T`），与本体日志使用同一份日志缓冲、日志文件与 `[logging].level` 过滤。
+- 日志文件名 `luo9-YYYYMMDD-HHMMSS-毫秒.log` 携带日期时间，目录与单文件上限见 `[logging].dir` / `[logging].max_bytes`。
 - 其他语言没有 SDK 日志封装时，直接向 `luo9_log` 发布同样结构的 JSON 即可；无法解析的载荷只记 debug，发布失败在插件侧静默忽略。
 - 不使用该接口的插件行为不变；`plugin_ai_chat` 的现有 tracing 管线通过转发层自动同步到宿主，原有的 `ai_chat.log` 文件日志继续保留。
 

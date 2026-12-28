@@ -59,7 +59,7 @@
 宿主用 `tracing` 在 `target = "plugin"` 上重放日志，消息前缀 `[source] `，输出与本体日志同构：
 
 ```text
-2026-12-28T05:10:27.123456Z  WARN plugin: [plugin_ai_chat::conversation] 历史写入失败
+[05:10:27.123] [W] plugin: [plugin_ai_chat::conversation] 历史写入失败
 ```
 
 ### 涉及模块
@@ -140,3 +140,30 @@
 - 不在 `luo9_core` 新增日志 FFI 函数（候选 C）；
 - 不修改 `plugin_ai_chat` 的日志文件格式、保留策略、管理台 `/api/logs` 或配置项；
 - 不提供 Python/Java/QuickJS SDK 的日志绑定，后续可按 `luo9_log` 线协议接入。
+
+## 七、后续修订：按参考 `log.c` 对齐日志文件命名与精简行格式
+
+反馈：行内的 `2026-12-28` 这类日期信息可以不要，日期应体现在日志文件自身的名称里。
+参考 `nc/code/src/log/log.c` 取长补短后的调整：
+
+1. **行格式**：统一为 `[HH:MM:SS.mmm] [E/W/I/D/T] 目标: 消息`（本地时间只保留时分秒毫秒，级别用单字母标签）；控制台按级别着色，非终端输出自动去掉 ANSI；内存缓冲与日志文件保存去色纯文本；WebUI 的日志级别筛选同步适配单字母标签。
+2. **日志文件命名**：宿主新增日志落盘（`src/utils/log_file.rs`、`src/utils/log_format.rs`，重写 `src/utils/logger.rs` 接入）。启动时在 `[logging].dir` 下创建 `luo9-YYYYMMDD-HHMMSS-<epoch_ms>.log`，日期时间只体现在文件名里；启动日志打印实际文件路径。
+3. **落盘可靠性（取自 `log.c`）**：逐行直写，半行缓冲拼接；文件被现场删除/挪走时自动重建；超过 `[logging].max_bytes` 后轮转为 `.1` 并新建同名文件继续写（改名失败则继续追加，宁超限不丢旧内容）；创建/打开失败只向 stderr 提示一次并降级为控制台与 WebUI 缓冲，不影响主流程。
+4. **配置同步**：`[logging]` 新增 `dir`（默认 `logs`）与 `max_bytes`（默认 `33554432`，`0` 表示不轮转），均带 serde 缺省值兼容旧配置；同步 `config/example.toml`、WebUI 配置表单（`src/webui/index.html` / `src/webui/app.js`）与配置/WebUI/插件指南文档；`.gitignore` 忽略 `logs/`。
+5. **刻意未照搬**：参考里的无锁 MPSC 队列与丢弃计数面向高频嵌入式写入，宿主现有 tracing 同步写规模不同，本轮不引入；插件自有 `ai_chat.log` 文件格式与管理台不变，宿主统一日志文件同时收录插件经 `luo9_log` 转发的日志。
+
+### 后续修订验收结果
+
+| 命令 / 场景 | 结果 |
+|---|---|
+| `cargo check --all-targets` | 通过，无代码 warning |
+| `cargo test --lib` | 102 passed；新增 `config::logging_config_tests` 1、`utils::log_file` 2、`utils::log_format` 2 |
+| 联调（临时 SDK 插件 → 宿主） | 控制台、日志文件与 `/api/logs` 均为 `[14:05:41.433] [I] plugin: [integration_plugin::联调] 统一日志联调开始` 等新格式，行内无日期 |
+| 联调日志文件 | `target/integration_logs2/luo9-20261228-140540-1798437940415.log`，文件名携带日期时间与毫秒，内容为去色纯文本 |
+| `cd docs && npm run docs:build` | 通过 |
+
+### 后续修订刻意没做
+
+- 不采用 `log.c` 的无锁 MPSC 队列、丢弃计数与 `date_dir` 日期子目录；
+- 不修改 `plugin_ai_chat` 自己的 `ai_chat.log` 文件命名/行格式与管理台日志页；
+- 不新增 `console` 开关或环境变量覆盖，继续沿用现有 `[logging].level` 与 stdout/WebUI/文件三路输出。

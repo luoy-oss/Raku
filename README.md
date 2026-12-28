@@ -75,14 +75,17 @@ SDK 同步查询请在插件工作线程使用 `luo9_sdk::napcat::ApiClient`。
 
 Rust SDK 提供统一的日志接口（`luo9_sdk::log` 模块与 `log_info!` 等宏），插件把
 `{"level":"...","source":"...","message":"..."}` 发布到 `luo9_log`；宿主后台接收器
-解析后按同一 tracing 格式重放，控制台与 WebUI「日志」页因此同时显示本体和插件日志：
+解析后按同一 tracing 格式重放，控制台、WebUI「日志」页与日志文件因此同时显示本体和插件日志：
 
 ```text
-时间 级别 plugin: [来源模块] 消息
+[14:30:45.123] [W] plugin: [来源模块] 消息
 ```
 
-`plugin_ai_chat` 已通过一层 tracing 转发层接入，原有插件日志文件继续保留；未接入新接口的
-插件行为不变，发布失败静默忽略，不新增配置项与 FFI 符号。
+行内只保留本地时间 `HH:MM:SS.mmm` 和单字母级别 `[E/W/I/D/T]`，不再重复日期；宿主启动时
+在 `[logging].dir`（默认 `logs`）下生成 `luo9-YYYYMMDD-HHMMSS-毫秒.log`，日期时间由文件名
+携带。单文件超过 `[logging].max_bytes`（默认 32 MiB，0 = 不轮转）后轮转为 `.1` 并新建同名
+文件；日志文件不可用时降级为控制台与 WebUI 缓冲。`plugin_ai_chat` 已通过一层 tracing 转发层
+接入，原有插件日志文件继续保留；未接入新接口的插件行为不变，发布失败静默忽略。
 
 ### 插件存活巡检
 
