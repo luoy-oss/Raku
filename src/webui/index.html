@@ -121,7 +121,7 @@
   <div class="restart-progress" id="restart-progress">
     <div class="restart-progress-header">
       <span class="restart-progress-icon">🔄</span>
-      <span class="restart-progress-title">正在重启</span>
+      <span class="restart-progress-title" id="restart-progress-title">正在重启</span>
     </div>
     <div class="restart-progress-bar-container">
       <div class="restart-progress-bar" id="restart-progress-bar"></div>
@@ -336,6 +336,9 @@
           <input type="checkbox" id="log-auto-scroll" checked>
           自动滚动
         </label>
+        <select id="log-file-select" class="log-filter" title="切换实时日志与已落盘的历史日志文件">
+          <option value="">实时日志（内存缓冲）</option>
+        </select>
         <select id="log-level-filter" class="log-filter">
           <option value="">全部级别</option>
           <option value="INFO">信息及以上</option>

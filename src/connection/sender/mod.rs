@@ -325,7 +325,9 @@ mod tests {
                 };
                 let frame: Value = serde_json::from_str(&text).unwrap();
                 let reply = json!({"status":"ok","retcode":0,"data":{"message_id":-99},"echo":frame["echo"]});
-                ws.send(Message::Text(reply.to_string().into())).await.unwrap();
+                ws.send(Message::Text(reply.to_string().into()))
+                    .await
+                    .unwrap();
                 frames.push(frame);
             }
             frames

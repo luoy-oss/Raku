@@ -36,7 +36,7 @@ edition = "2024"
 crate-type = ["cdylib"]   # 必须，不然编译不出 DLL/SO
 
 [dependencies]
-luo9_sdk = "0.8.0-beta.4"
+luo9_sdk = "0.8.0-beta.6"
 serde_json = "1.0"
 ```
 

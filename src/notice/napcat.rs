@@ -1,4 +1,5 @@
 use crate::sub_type::SubType;
+use crate::utils::number::unsigned_id;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
@@ -113,6 +114,12 @@ pub struct Notice {
 
 impl Notice {
     pub fn new(data: Value) -> Self {
+        let user_id = data.get("user_id").and_then(unsigned_id).unwrap_or(0);
+        let group_id = data.get("group_id").and_then(unsigned_id);
+        let operator_id = data.get("operator_id").and_then(unsigned_id);
+        let target_id = data.get("target_id").and_then(unsigned_id);
+        let message_id = data.get("message_id").and_then(unsigned_id);
+
         let notice_type = match data.get("notice_type").and_then(|v| v.as_str()) {
             // 好友相关
             Some("friend_add") => NoticeType::FriendAdd,
@@ -132,8 +139,9 @@ impl Notice {
             // 精华消息
             Some("essence") => NoticeType::Essence,
 
-            // 通知类（包含戳一戳、运气王等）
+            // 通知类（包含戳一戳、运气王等）：好友戳一戳没有群号，群内戳一戳带 group_id
             Some("notify") => match data.get("sub_type").and_then(|v| v.as_str()) {
+                Some("poke") if group_id.is_none() => NoticeType::FriendPoke,
                 Some("poke") => NoticeType::Poke,
                 Some("lucky_king") => NoticeType::LuckyKing,
                 Some("honor") => NoticeType::Honor,
@@ -150,16 +158,10 @@ impl Notice {
         let sub_type = SubType::deserialize(data.get("sub_type").unwrap_or(&Value::Null))
             .unwrap_or(SubType::None);
 
-        let user_id = data.get("user_id").and_then(|v| v.as_u64()).unwrap_or(0);
-        let group_id = data.get("group_id").and_then(|v| v.as_u64());
-        let operator_id = data.get("operator_id").and_then(|v| v.as_u64());
-        let target_id = data.get("target_id").and_then(|v| v.as_u64());
-        let message_id = data.get("message_id").and_then(|v| v.as_u64());
-
         let file = data
             .get("file")
             .and_then(|v| serde_json::from_value(v.clone()).ok());
-        let duration = data.get("duration").and_then(|v| v.as_u64());
+        let duration = data.get("duration").and_then(unsigned_id);
 
         let card_new = data
             .get("card_new")
@@ -187,8 +189,8 @@ impl Notice {
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
 
-        let time = data.get("time").and_then(|v| v.as_u64()).unwrap_or(0);
-        let self_id = data.get("self_id").and_then(|v| v.as_u64()).unwrap_or(0);
+        let time = data.get("time").and_then(unsigned_id).unwrap_or(0);
+        let self_id = data.get("self_id").and_then(unsigned_id).unwrap_or(0);
 
         Self {
             time,
@@ -218,6 +220,53 @@ impl Notice {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn notify_poke_distinguishes_friend_and_group_by_group_id() {
+        let friend = Notice::new(json!({
+            "notice_type": "notify",
+            "sub_type": "poke",
+            "user_id": "456",
+            "target_id": "987654"
+        }));
+        assert!(matches!(friend.notice_type, NoticeType::FriendPoke));
+        assert_eq!(friend.user_id, 456);
+        assert_eq!(friend.target_id, Some(987654));
+        assert_eq!(friend.group_id, None);
+
+        let group = Notice::new(json!({
+            "notice_type": "notify",
+            "sub_type": "poke",
+            "group_id": "789",
+            "user_id": 456,
+            "target_id": 987654
+        }));
+        assert!(matches!(group.notice_type, NoticeType::Poke));
+        assert_eq!(group.group_id, Some(789));
+    }
+
+    #[test]
+    fn string_numeric_fields_are_parsed_not_zeroed() {
+        let notice = Notice::new(json!({
+            "notice_type": "group_ban",
+            "sub_type": "ban",
+            "group_id": "789",
+            "user_id": "456",
+            "operator_id": "10001",
+            "message_id": "42",
+            "duration": "600",
+            "time": "1714500000",
+            "self_id": "987654"
+        }));
+        assert!(matches!(notice.notice_type, NoticeType::GroupBan));
+        assert_eq!(notice.group_id, Some(789));
+        assert_eq!(notice.user_id, 456);
+        assert_eq!(notice.operator_id, Some(10001));
+        assert_eq!(notice.message_id, Some(42));
+        assert_eq!(notice.duration, Some(600));
+        assert_eq!(notice.time, 1714500000);
+        assert_eq!(notice.self_id, 987654);
+    }
 
     /// NapCat 的消息号是有符号整数。`message_id` 字段是无符号的，负数只能表现为
     /// 缺失；插件要靠随通知一起转发的 `raw_event` 才能拿到原始（负）消息号，

@@ -16,16 +16,18 @@
 ```json
 {
   "start_timestamp": 1797000000,
+  "instance_id": 1797000000123,
   "plugin_count": 5,
   "plugins": [],
   "plugin_dir": "plugins",
-  "bot_version": "0.1.0-beta.24",
+  "bot_version": "0.1.0-beta.26",
   "webui_version": "1.0.0",
   "ws_connected": true
 }
 ```
 
 `start_timestamp` 是进程启动的 Unix 时间戳（秒），前端用它加本地耗时显示运行时长；
+`instance_id` 是每次 WebUI 启动生成的毫秒时间戳，前端在点击重启后轮询该字段，确认变化为新实例后才刷新页面；
 `ws_connected` 是当前 NapCat API 连接状态；`plugins` 给出与 `/api/plugins` 同结构的扫描结果。
 
 ### GET /api/plugins
@@ -85,9 +87,13 @@
 
 ### POST /api/plugins/upload
 
-上传插件文件（`multipart/form-data`，字段名 `file`）。接受 `.dll` / `.so` / `.py` / `.jar` / `.js`；
+上传插件文件（`multipart/form-data`，字段名 `file`）。接受 `.dll` / `.so` / `.py` / `.jar` / `.js`，以及带 `.disabled` 后缀的禁用态文件；
 文件名必须是纯插件文件名，包含 `/`、`\` 或 `..` 的路径式名称会被拒绝，文件只会写进 `plugin_dir`。
-落盘后可在插件列表点「重载」加载，或重启宿主。
+
+每个有效文件都在 `PluginLifecycle` 事务内处理：先停止同名旧实例（最多等待 5 秒，旧线程未退出也继续），再原子替换旧文件（失败回滚并保留旧文件），非 `.disabled` 文件随后立即加载，`.disabled` 文件只落盘不加载。
+加载失败不影响文件落盘，失败原因会记录在管理器里并显示在插件列表条目上；手动上传没有注册表版本号，不写入 `.versions.json`。
+
+响应为 `{ "ok": bool, "message": string }`：全部成功返回 200，任一文件失败返回 500，没有任何有效文件返回 400；`message` 汇总每个文件的保存/加载结果。
 
 ### DELETE /api/plugins/{name}
 
@@ -177,6 +183,44 @@ data: {"plugin_name":"example","status":"success","message":"安装成功","prog
 
 增量获取日志（`?after=N`）。`entries[].text` 是完整行文本，格式为 `[HH:MM:SS.mmm] [E/W/I/D/T] 目标: 消息`（如 `[14:30:45.123] [I] plugin: [来源模块] 消息`），行内不重复日期；日期时间在宿主日志文件名 `luo9-YYYYMMDD-HHMMSS-毫秒.log` 中。
 
+### GET /api/logs/files
+
+列出 `[logging].dir` 中宿主生成的日志文件（`luo9-*.log` 与轮转备份 `luo9-*.log.<数字>`），按修改时间从新到旧排序，只包含普通文件。
+
+```json
+{
+  "dir": "logs",
+  "files": [
+    {
+      "name": "luo9-20261229-153440-1798529680123.log",
+      "size": 2048,
+      "modified_at": 1798529680,
+      "current": true
+    }
+  ]
+}
+```
+
+`current` 标记当前进程正在写入的文件；`modified_at` 是修改时间的 Unix 时间戳（秒）。日志系统尚未初始化时返回 500；日志文件创建失败时 `files` 为空数组。
+
+### GET /api/logs/file
+
+回看指定历史日志文件的末尾内容。
+
+- `name`：文件列表中的纯文件名，不符合 `luo9-*.log` / `luo9-*.log.<数字>` 或含路径分隔符时返回 400；文件不存在返回 404。
+- `lines`：返回的最大行数，缺省 1000，范围 1–5000；只读取文件末尾 512 KiB 内的内容并取最后 `lines` 行。
+
+```json
+{
+  "name": "luo9-20261229-153440-1798529680123.log",
+  "content": "[15:34:40.123] [I] luo9_bot: ...",
+  "size": 2048,
+  "truncated": false
+}
+```
+
+`truncated` 为 `true` 表示只返回了文件末尾部分。
+
 ### GET /api/messages
 
 增量获取最近收到与发出的消息（`?after=N`，语义与 `/api/logs` 一致）。
@@ -263,10 +307,13 @@ data: {"plugin_name":"example","status":"success","message":"安装成功","prog
 ### POST /api/restart
 
 请求进程重启：先向进度通道发送 `status = "restarting"` 事件，再触发宿主重启信号，随后进程自行释放资源并重新初始化。
+WebUI 点击重启后显示重启进度面板，并每秒轮询一次 `GET /api/status` 的 `instance_id`，最长等待 60 秒：
+旧实例退出期间连接失败会自动重试，检测到新的 `instance_id` 后自动刷新页面，无需手动按 F5；超时后保留错误提示并恢复重启按钮。
+若 `[webui].token` 为空，重启会生成新令牌，轮询收到 401 时提示改用启动日志中的新访问地址。
 
 ### GET /api/restart-progress
 
-重启进度 SSE 推送，复用 `/api/download-progress` 的广播通道与事件格式。
+重启进度 SSE 推送，复用 `/api/download-progress` 的广播通道与事件格式；前端重启流程通过 `/api/status` 轮询判断完成，不依赖该 SSE 连接断开的时机。
 
 ## 错误响应
 

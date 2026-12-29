@@ -27,7 +27,7 @@ ws_client_port = 7000
 ws_server_host = "127.0.0.1"
 ws_server_port = 3000
 timeout_seconds = 10
-token = ""
+token = "token"
 
 [logging]
 level = "info"
@@ -76,7 +76,7 @@ token = ""
 | `dir` | 日志文件目录，默认 `logs`；启动时生成 `luo9-YYYYMMDD-HHMMSS-毫秒.log`，日期时间只体现在文件名里 |
 | `max_bytes` | 单个日志文件字节上限，默认 `33554432`（32 MiB）；超过后轮转为 `.1` 并新建同名文件，`0` 表示不轮转 |
 
-平时用 `info` 就够了。调试的时候可以开 `debug`。日志行格式为 `[HH:MM:SS.mmm] [E/W/I/D/T] 目标: 消息`，控制台按级别着色，日志文件与 WebUI 缓冲为去色纯文本；日志文件打不开时自动降级为控制台与 WebUI 缓冲。
+平时用 `info` 就够了。调试的时候可以开 `debug`。日志行格式为 `[HH:MM:SS.mmm] [E/W/I/D/T] 目标: 消息`，控制台按级别着色，日志文件与 WebUI 缓冲为去色纯文本；日志文件打不开时自动降级为控制台与 WebUI 缓冲。WebUI 日志页的历史文件列表读取本次启动确定的 `dir`，在配置页修改 `dir` 后需重启宿主生效。
 
 ### [plugins]
 

@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
 use super::bus;
-use super::task_cron::{local_timestamp, CronExpr, CronTime};
+use super::task_cron::{CronExpr, CronTime, local_timestamp};
 
 // ── 调度任务 ───────────────────────────────────────────────────
 
@@ -509,9 +509,9 @@ mod tests {
         );
     }
 
-    /// 不可能日期与越界时间字段不能拖垮搜索，应返回 None
+    /// 非法字段在解析阶段就拒绝，不可能日期仍返回 None
     #[test]
-    fn next_after_returns_none_for_unmatchable_expressions() {
+    fn invalid_fields_are_rejected_and_unmatchable_dates_return_none() {
         let from = NaiveDate::from_ymd_opt(2026, 12, 15)
             .unwrap()
             .and_hms_opt(0, 0, 0)
@@ -519,8 +519,119 @@ mod tests {
         let impossible_day = CronExpr::parse("0 0 0 30 2 *").unwrap();
         assert_eq!(impossible_day.next_after(from), None);
 
-        let invalid_time = CronExpr::parse("60 * * * * *").unwrap();
-        assert_eq!(invalid_time.next_after(from), None);
+        for invalid in [
+            "60 * * * * *",
+            "* 60 * * * *",
+            "* * 24 * * *",
+            "*/0 * * * * *",
+            "5-2 * * * * *",
+            "0 0 0 0 * *",
+            "0 0 0 32 * *",
+            "0 0 0 * 0 *",
+            "0 0 0 * 13 *",
+            "0 0 0 * * 8",
+            "0 0 0 * * 5L6",
+            "0 0 0 * * 2#6",
+        ] {
+            assert!(
+                CronExpr::parse(invalid).is_none(),
+                "应拒绝非法表达式: {invalid}"
+            );
+        }
+    }
+
+    /// 范围步长与月份/星期名称范围要真正支持
+    #[test]
+    fn range_step_and_named_ranges_parse_and_match() {
+        let stepped_second = CronExpr::parse("*/15 * * * * *").unwrap();
+        assert!(stepped_second.matches(&at(0)));
+        assert!(stepped_second.matches(&at(15)));
+        assert!(stepped_second.matches(&at(45)));
+        assert!(!stepped_second.matches(&at(1)));
+
+        let stepped_range = CronExpr::parse("0 0 0 1-10/2 * *").unwrap();
+        assert!(stepped_range.matches(&CronTime {
+            second: 0,
+            minute: 0,
+            hour: 0,
+            day: 1,
+            month: 12,
+            year: 2026,
+        }));
+        assert!(!stepped_range.matches(&CronTime {
+            second: 0,
+            minute: 0,
+            hour: 0,
+            day: 2,
+            month: 12,
+            year: 2026,
+        }));
+        assert!(stepped_range.matches(&CronTime {
+            second: 0,
+            minute: 0,
+            hour: 0,
+            day: 9,
+            month: 12,
+            year: 2026,
+        }));
+
+        let named = CronExpr::parse("0 0 0 * JAN-MAR MON-FRI").unwrap();
+        let monday_in_march = cron_time(
+            NaiveDate::from_ymd_opt(2026, 3, 2)
+                .unwrap()
+                .and_hms_opt(0, 0, 0)
+                .unwrap(),
+        );
+        let saturday_in_march = cron_time(
+            NaiveDate::from_ymd_opt(2026, 3, 7)
+                .unwrap()
+                .and_hms_opt(0, 0, 0)
+                .unwrap(),
+        );
+        let monday_in_april = cron_time(
+            NaiveDate::from_ymd_opt(2026, 4, 6)
+                .unwrap()
+                .and_hms_opt(0, 0, 0)
+                .unwrap(),
+        );
+        assert!(named.matches(&monday_in_march));
+        assert!(!named.matches(&saturday_in_march));
+        assert!(!named.matches(&monday_in_april));
+    }
+
+    /// 日与周都受限时按标准 cron 取并集；? 字段被忽略
+    #[test]
+    fn day_and_weekday_combine_by_or_unless_one_is_wildcard() {
+        let either = CronExpr::parse("0 0 0 15 * 1").unwrap();
+        let tuesday_15 = cron_time(
+            NaiveDate::from_ymd_opt(2026, 12, 15)
+                .unwrap()
+                .and_hms_opt(0, 0, 0)
+                .unwrap(),
+        );
+        let monday_14 = cron_time(
+            NaiveDate::from_ymd_opt(2026, 12, 14)
+                .unwrap()
+                .and_hms_opt(0, 0, 0)
+                .unwrap(),
+        );
+        let wednesday_16 = cron_time(
+            NaiveDate::from_ymd_opt(2026, 12, 16)
+                .unwrap()
+                .and_hms_opt(0, 0, 0)
+                .unwrap(),
+        );
+        assert!(either.matches(&tuesday_15));
+        assert!(either.matches(&monday_14));
+        assert!(!either.matches(&wednesday_16));
+
+        let day_only = CronExpr::parse("0 0 0 15 * ?").unwrap();
+        assert!(day_only.matches(&tuesday_15));
+        assert!(!day_only.matches(&monday_14));
+
+        let weekday_only = CronExpr::parse("0 0 0 ? * 1").unwrap();
+        assert!(weekday_only.matches(&monday_14));
+        assert!(!weekday_only.matches(&tuesday_15));
     }
 
     /// 任务快照要把下一次触发时间一并暴露给 WebUI

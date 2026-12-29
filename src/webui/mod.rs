@@ -2,16 +2,23 @@
 //!
 //! 各 API 按职责拆分在同级子模块中，路由表仍是唯一的入口清单。
 
+mod beta;
 mod config_api;
+mod download;
+mod logs;
 mod messages;
 mod mirrors;
 mod plugins;
 mod registry;
+mod semver;
 mod system;
 mod tasks;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_http;
 mod update;
+mod upload;
 
 // 子模块统一复用这些导入，避免每个文件重复声明同一串 axum 类型
 pub(crate) use axum::{
@@ -37,7 +44,10 @@ pub(crate) use tracing::{debug, info, warn};
 pub(crate) use crate::utils::logger;
 pub(crate) use tower_http::cors::CorsLayer;
 
+use self::beta::*;
 use self::config_api::*;
+use self::download::*;
+use self::logs::*;
 use self::messages::*;
 use self::mirrors::*;
 use self::plugins::*;
@@ -45,6 +55,7 @@ use self::registry::*;
 use self::system::*;
 use self::tasks::*;
 use self::update::*;
+use self::upload::*;
 
 /// HTTP 请求超时时间
 const HTTP_TIMEOUT_SECS: u64 = 10;
@@ -191,6 +202,8 @@ pub struct WebuiState {
     pub plugin_dir: String,
     /// 启动时的 Unix 时间戳（秒）
     pub start_timestamp: u64,
+    /// 本次 WebUI 实例标识（毫秒时间戳），前端重启后据此判断新实例已就绪
+    pub instance_id: u64,
     pub token: String,
     pub progress_tx: broadcast::Sender<DownloadProgress>,
     /// 镜像健康检查缓存
@@ -225,6 +238,8 @@ struct PluginInfo {
 struct StatusResponse {
     /// 启动时间的 Unix 时间戳（秒）
     start_timestamp: u64,
+    /// 本次 WebUI 实例标识（毫秒时间戳）
+    instance_id: u64,
     plugin_count: usize,
     plugins: Vec<PluginInfo>,
     plugin_dir: String,
@@ -328,12 +343,13 @@ pub async fn start(host: &str, port: u16, plugin_dir: String, config_token: Stri
     // 下载来源实测表现缓存
     let download_ranking = Arc::new(RwLock::new(DownloadRanking::default()));
 
+    let started_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
     let state = Arc::new(WebuiState {
         plugin_dir,
-        start_timestamp: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs(),
+        start_timestamp: started_at.as_secs(),
+        instance_id: started_at.as_millis() as u64,
         token: token.clone(),
         progress_tx,
         mirror_cache: mirror_cache.clone(),
@@ -379,26 +395,17 @@ pub async fn start(host: &str, port: u16, plugin_dir: String, config_token: Stri
         let total = registry.plugins.len();
         let mut success = 0;
         let mut failed = 0;
-        let mut rate_limited = false;
 
         for (name, plugin) in &registry.plugins {
-            // 如果遇到速率限制，停止预加载
-            if rate_limited {
-                warn!("遇到速率限制，跳过剩余插件预加载");
-                break;
-            }
-
             match fetch_beta_releases(&beta_cache_for_preload, &mirror_plan, &plugin.repo).await {
-                Ok(_) => {
-                    success += 1;
-                }
-                Err(e) => {
-                    warn!("预加载测试版失败: {} - {}", name, e);
+                Ok(_) => success += 1,
+                Err(error) => {
                     failed += 1;
-                    // 如果是速率限制错误，标记并停止
-                    if e.contains("速率限制") {
-                        rate_limited = true;
+                    if error.is_rate_limited() {
+                        warn!("预加载测试版命中限流，跳过剩余插件: {} - {}", name, error);
+                        break;
                     }
+                    warn!("预加载测试版失败: {} - {}", name, error);
                 }
             }
             // 避免触发速率限制，每个请求间隔 2秒
@@ -437,6 +444,8 @@ pub async fn start(host: &str, port: u16, plugin_dir: String, config_token: Stri
         .route("/api/plugins/install/{name}", post(api_plugin_install))
         .route("/api/registry", get(api_registry))
         .route("/api/logs", get(api_logs))
+        .route("/api/logs/files", get(api_log_files))
+        .route("/api/logs/file", get(api_log_file))
         .route("/api/messages", get(api_messages))
         .route("/api/tasks", get(api_tasks))
         .route("/api/tasks/{name}/trigger", post(api_task_trigger))

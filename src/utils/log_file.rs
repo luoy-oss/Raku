@@ -75,25 +75,55 @@ impl LogFile {
         }
     }
 
+    /// 保证日志句柄可用：路径缺失时重建，句柄丢失时重新打开并同步字节数。
+    fn ensure_open(&self, state: &mut SinkState) -> bool {
+        if state.file.is_some() && self.path.exists() {
+            return true;
+        }
+        state.file = None;
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        match options.open(&self.path) {
+            Ok(file) => {
+                state.bytes = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+                state.file = Some(file);
+                true
+            }
+            Err(error) => {
+                if !state.failed_reported {
+                    state.failed_reported = true;
+                    eprintln!("打开日志文件 {} 失败: {error}", self.path.display());
+                }
+                state.bytes = 0;
+                false
+            }
+        }
+    }
+
     fn write_line(&self, state: &mut SinkState, raw: &str) {
-        if state.file.is_none() {
+        let clean = format!("{}\n", strip_ansi(raw.trim_end_matches(['\r', '\n'])));
+        if !self.ensure_open(state) {
             return;
         }
-        let clean = format!("{}\n", strip_ansi(raw.trim_end_matches(['\r', '\n'])));
-        // 文件被现场删除/挪走后重建，避免继续写进看不见的句柄
-        if !self.path.exists() {
-            state.file = File::create(&self.path).ok();
-            state.bytes = 0;
-        }
-        if self.max_bytes != 0 && state.bytes + clean.len() as u64 > self.max_bytes {
+        if self.max_bytes != 0
+            && state.bytes > 0
+            && state.bytes + clean.len() as u64 > self.max_bytes
+        {
             self.rotate(state);
+            if !self.ensure_open(state) {
+                return;
+            }
         }
         let Some(file) = state.file.as_mut() else {
             return;
         };
         match file.write_all(clean.as_bytes()) {
-            Ok(()) => state.bytes += clean.len() as u64,
+            Ok(()) => {
+                state.bytes += clean.len() as u64;
+                state.failed_reported = false;
+            }
             Err(error) => {
+                state.file = None;
                 if !state.failed_reported {
                     state.failed_reported = true;
                     eprintln!("写入日志文件 {} 失败: {error}", self.path.display());
@@ -111,11 +141,10 @@ impl LogFile {
             let _ = fs::remove_file(&backup);
         }
         if fs::rename(&self.path, &backup).is_ok() {
-            state.file = File::create(&self.path).ok();
             state.bytes = 0;
         } else {
-            // 改名失败时继续追加，宁可超限也不丢旧内容
-            state.file = OpenOptions::new().append(true).open(&self.path).ok();
+            // 改名失败时继续追加，宁可超限也不丢旧内容；句柄由下一次 ensure_open 重开
+            state.bytes = fs::metadata(&self.path).map(|meta| meta.len()).unwrap_or(0);
         }
     }
 }
@@ -167,6 +196,31 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&backup).expect("应能读出轮转备份"),
             "第一行\n"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recovers_after_log_file_handle_is_lost() {
+        let dir = std::env::temp_dir().join(format!(
+            "luo9_log_file_recover_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let sink = LogFile::create(dir.to_str().expect("临时目录应是 UTF-8"), 0)
+            .expect("日志文件应能创建");
+        {
+            let mut state = sink.state.lock().unwrap();
+            state.file = None;
+            state.bytes = 0;
+        }
+        sink.write_chunk("恢复行\n");
+        assert_eq!(
+            fs::read_to_string(&sink.path).expect("应能读出日志"),
+            "恢复行\n"
         );
         let _ = fs::remove_dir_all(&dir);
     }

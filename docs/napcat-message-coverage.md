@@ -51,7 +51,8 @@ let future = message.raw_event.get("future_napcat_field");
 
 ## 验证清单
 
-- [x] 字符串 `message_id` 兼容解析（`unsigned_id` / `signed_id`）。
+- [x] 字符串数字字段兼容解析：消息/通知/请求/元事件的 id 与时间字段统一走 `utils::number`（`unsigned_id` / `signed_id`）。
+- [x] 好友戳一戳与群内戳一戳按 `group_id` 区分（`FriendPoke` / `Poke`）。
 - [x] 缺少结构化 `message` 数组时退化为 CQ 段。
 - [x] 任意/未知段与嵌套字段保留（`segments` + `raw_event`）。
 - [x] 原始事件在 message / notice / request / meta 四种事件上都保留。
@@ -64,6 +65,4 @@ let future = message.raw_event.get("future_napcat_field");
 `cargo fmt --check` + `cargo clippy --all-targets -- -D warnings` + `cargo test`，
 只跑默认 feature（嵌入式运行时依赖按需在本地开）。
 
-基线清理记录：`cargo fmt` 统一了 13 处既有格式差异，`cargo clippy` 当时已无报错。
-之前这段写的是「格式检查在一个单文件的 WebUI 模块里有差异、clippy 有 10 处报错」——
-WebUI 在 2026-12-10 已拆成 `src/webui/` 多文件模块，那段结论随文件一起失效了。
+基线清理记录：2026-12-29 重新执行 `cargo fmt --check` + `cargo clippy --all-targets -- -D warnings` + `cargo test`，并修掉此前残留的格式差异与三处 clippy 报错；后续提交保持这三项在本地全绿。
