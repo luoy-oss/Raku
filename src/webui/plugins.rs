@@ -246,54 +246,6 @@ pub(crate) async fn api_plugin_block(
     }
 }
 
-pub(crate) async fn api_plugin_upload(
-    State(state): State<Arc<WebuiState>>,
-    mut multipart: Multipart,
-) -> impl IntoResponse {
-    let dir = PathBuf::from(&state.plugin_dir);
-    if !dir.exists()
-        && let Err(e) = fs::create_dir_all(&dir)
-    {
-        return json_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("创建目录失败: {e}"),
-        );
-    }
-
-    let mut saved_count = 0;
-    while let Some(field) = multipart.next_field().await.unwrap_or(None) {
-        // 只接受纯插件文件名：禁止路径分隔符与 ..，并复用加载器的扩展名口径
-        let Some(file_name) = field.file_name().and_then(sanitize_upload_name) else {
-            continue;
-        };
-
-        let data = match field.bytes().await {
-            Ok(d) => d,
-            Err(_) => continue,
-        };
-
-        let target = dir.join(&file_name);
-        if let Err(e) = fs::write(&target, &data) {
-            return json_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &format!("保存文件失败: {e}"),
-            );
-        }
-
-        info!("插件已上传: {} ({} 字节)", file_name, data.len());
-        saved_count += 1;
-    }
-
-    if saved_count == 0 {
-        return json_err(
-            StatusCode::BAD_REQUEST,
-            "未收到有效的插件文件（支持 .dll / .so / .py / .jar / .js）",
-        );
-    }
-
-    json_ok(&format!("已上传 {saved_count} 个插件文件，重启后生效"))
-}
-
 pub(crate) async fn api_plugin_delete(
     State(state): State<Arc<WebuiState>>,
     Path(name): Path<String>,

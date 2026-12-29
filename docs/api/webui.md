@@ -85,9 +85,13 @@
 
 ### POST /api/plugins/upload
 
-上传插件文件（`multipart/form-data`，字段名 `file`）。接受 `.dll` / `.so` / `.py` / `.jar` / `.js`；
+上传插件文件（`multipart/form-data`，字段名 `file`）。接受 `.dll` / `.so` / `.py` / `.jar` / `.js`，以及带 `.disabled` 后缀的禁用态文件；
 文件名必须是纯插件文件名，包含 `/`、`\` 或 `..` 的路径式名称会被拒绝，文件只会写进 `plugin_dir`。
-落盘后可在插件列表点「重载」加载，或重启宿主。
+
+每个有效文件都在 `PluginLifecycle` 事务内处理：先停止同名旧实例（最多等待 5 秒，旧线程未退出也继续），再原子替换旧文件（失败回滚并保留旧文件），非 `.disabled` 文件随后立即加载，`.disabled` 文件只落盘不加载。
+加载失败不影响文件落盘，失败原因会记录在管理器里并显示在插件列表条目上；手动上传没有注册表版本号，不写入 `.versions.json`。
+
+响应为 `{ "ok": bool, "message": string }`：全部成功返回 200，任一文件失败返回 500，没有任何有效文件返回 400；`message` 汇总每个文件的保存/加载结果。
 
 ### DELETE /api/plugins/{name}
 

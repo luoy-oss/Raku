@@ -1299,18 +1299,24 @@
     });
   }
 
+  const UPLOAD_EXTENSIONS = ['.dll', '.so', '.py', '.jar', '.js'];
+
+  function isUploadablePluginFile(name) {
+    const lower = name.toLowerCase();
+    const base = lower.endsWith('.disabled') ? lower.slice(0, -'.disabled'.length) : lower;
+    return UPLOAD_EXTENSIONS.some(ext => base.endsWith(ext));
+  }
+
   async function uploadFiles(files) {
     const formData = new FormData();
     let count = 0;
     for (const f of files) {
-      const lower = f.name.toLowerCase();
-      if (lower.endsWith('.dll') || lower.endsWith('.so')) {
-        formData.append('file', f);
-        count++;
-      }
+      if (!isUploadablePluginFile(f.name)) continue;
+      formData.append('file', f);
+      count++;
     }
     if (count === 0) {
-      showToast('请选择 .dll 或 .so 文件', false);
+      showToast('请选择 .dll / .so / .py / .jar / .js 插件文件', false);
       return;
     }
 
@@ -1318,10 +1324,8 @@
       const resp = await fetch(apiUrl('/api/plugins/upload'), { method: 'POST', body: formData });
       const data = await resp.json();
       showToast(data.message, data.ok);
-      if (data.ok) {
-        refreshInstalled();
-        refreshStatus();
-      }
+      refreshInstalled();
+      refreshStatus();
     } catch (e) {
       showToast('上传失败: ' + e.message, false);
     }

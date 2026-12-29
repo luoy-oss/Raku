@@ -144,7 +144,7 @@ Napcat ──WebSocket──> Receiver（监听 ws_client_port，示例 :7000）
 4. **热重载**：`PluginLifecycle::reload()` 在锁内解析路径并摘出句柄，锁外调用退出回调并按回调有无等待退出（有回调且超时则取消并保留旧文件），再重新加载 .dll/.so，创建新 subscriber，spawn 新线程
 5. **存活巡检**：`PluginManager::reap_dead_plugins()` 每 5 秒被 watchdog 驱动一次，线程已结束的插件标记 inactive 并重建分发列表；句柄保留，所以「重载」仍能按原路径拉起新实例，WebUI 对该状态显示「⚠ 未运行」
 6. **加载失败是一等状态**：`PluginLoader::load_all()` 返回 `LoadReport`（成功项 + `LoadFailure`），失败原因按类型记录（缺 `plugin_main`、feature 未启用、白名单未列、运行时初始化失败）；`PluginManager` 按插件名保存，重载成功后清除，WebUI 显示「ⓘ 加载失败」并就地写明原因
-7. **换版不阻塞列表**：调用退出回调与等待线程退出期间不持有 `GLOBAL_PLUGIN_MANAGER`，WebUI 的 `/api/plugins` 与 `/api/plugins/stats` 仍可正常返回；更新、安装、删除、重载共用独立生命周期事务锁串行。有退出回调且停止超时后，更新/安装仍会重命名旧文件并加载新实例（旧线程后台收尾，建议重启清理），删除/重载则中止并保留旧文件。
+7. **换版不阻塞列表**：调用退出回调与等待线程退出期间不持有 `GLOBAL_PLUGIN_MANAGER`，WebUI 的 `/api/plugins` 与 `/api/plugins/stats` 仍可正常返回；更新、安装、上传、删除、重载共用独立生命周期事务锁串行。有退出回调且停止超时后，更新/安装/上传仍会重命名旧文件并加载新实例（旧线程后台收尾，建议重启清理），删除/重载则中止并保留旧文件。手动上传在落盘后立即加载，`.disabled` 文件只保存不加载。
 
 配置通过主配置文件 `[[plugins.plugins]]` 持久化，包含 `name`、`priority`、`block_enabled` 字段。
 
@@ -202,8 +202,9 @@ src/
 │   ├── download.rs      # 并行下载竞争、进度推送与来源实测速度排序
 │   ├── semver.rs        # 语义化版本比较、测试版版本转换与平台识别
 │   ├── beta.rs          # GitHub Release 测试版查询、缓存与类型化限流错误
-│   ├── plugins.rs       # 插件扫描、启停/热重载、上传、删除、优先级与阻断
-│   ├── update.rs        # 换版写路径：单插件更新、一键批量更新、待更新筛选
+│   ├── plugins.rs       # 插件扫描、启停/热重载、删除、优先级与阻断
+│   ├── update.rs        # 换版写路径：单插件更新、一键批量更新、商店安装、待更新筛选
+│   ├── upload.rs        # 手动上传写路径：文件名校验、替换旧文件并立即加载
 │   ├── config_api.rs    # 配置读写与运行日志查询
 │   ├── system.rs        # 下载进度 SSE 与进程重启
 │   ├── tasks.rs         # 定时任务列表、手动触发与取消
@@ -258,7 +259,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 | `/app.js` | GET | 前端脚本 | 否 |
 | `/api/status` | GET | 运行时间、插件数量、插件目录 | 是 |
 | `/api/plugins` | GET | 已安装插件列表（含 priority、block_enabled、active） | 是 |
-| `/api/plugins/upload` | POST | 上传插件文件（multipart） | 是 |
+| `/api/plugins/upload` | POST | 上传插件文件并立即加载（multipart；`.disabled` 只保存） | 是 |
 | `/api/plugins/{name}` | DELETE | 删除插件文件 | 是 |
 | `/api/plugins/{name}/enable` | POST | 启用已禁用的插件 | 是 |
 | `/api/plugins/{name}/disable` | POST | 禁用插件（运行时退出 + 文件重命名） | 是 |
@@ -315,7 +316,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 ## 技术债务
 
-1. **测试覆盖不均**：宿主侧共 116 个单元测试（`src/` 下 `#[test]` / `#[tokio::test]` 统计），集中在 webui（52 个：tests.rs 31、tests_http.rs 18、logs.rs 3，含历史日志文件名校验、列表排序与尾部读取）、plugin/task（9 个，同名覆盖、按名取消、到期匹配、下次触发时间、日期修饰符与字段边界/范围步长校验）、plugin/loader（6 个，命名、失败原因与文件定位）、plugin/log_bridge（3 个，日志载荷解析与宿主格式重放）、message/napcat（5 个）、notice/napcat（2 个，字符串数字字段与戳一戳分类）、request/napcat（1 个）、event/napcat（1 个）、plugin/manager（5 个，存活巡检、加载失败记录、未加载插件禁用与重载路径）、message/history（4 个，摘要与增量游标）、connection/sender（4 个）、plugin/lifecycle（4 个，等待退出不持有管理器锁、超时结果明确、退出回调超时、无回调不等待）、plugin/sender（2 个）、plugin/runtime（2 个）、config（3 个）、connection/receiver（1 个）、plugin/bus（1 个）、plugin/dispatch（1 个）、plugin/version（1 个）、utils（9 个：logger 3、log_file 3、log_format 2、number 1）等；handler 仍无测试
+1. **测试覆盖不均**：宿主侧共 119 个单元测试（`src/` 下 `#[test]` / `#[tokio::test]` 统计），集中在 webui（55 个：tests.rs 31、tests_http.rs 18、logs.rs 3、upload.rs 3，含历史日志文件名校验、列表排序与尾部读取、上传目标校验与落盘加载）、plugin/task（9 个，同名覆盖、按名取消、到期匹配、下次触发时间、日期修饰符与字段边界/范围步长校验）、plugin/loader（6 个，命名、失败原因与文件定位）、plugin/log_bridge（3 个，日志载荷解析与宿主格式重放）、message/napcat（5 个）、notice/napcat（2 个，字符串数字字段与戳一戳分类）、request/napcat（1 个）、event/napcat（1 个）、plugin/manager（5 个，存活巡检、加载失败记录、未加载插件禁用与重载路径）、message/history（4 个，摘要与增量游标）、connection/sender（4 个）、plugin/lifecycle（4 个，等待退出不持有管理器锁、超时结果明确、退出回调超时、无回调不等待）、plugin/sender（2 个）、plugin/runtime（2 个）、config（3 个）、connection/receiver（1 个）、plugin/bus（1 个）、plugin/dispatch（1 个）、plugin/version（1 个）、utils（9 个：logger 3、log_file 3、log_format 2、number 1）等；handler 仍无测试
 2. **错误处理不统一**：三种模式并存——`LNErr`/`Box<dyn Error>`/`String`，应统一为 `LNErr`
 3. **无 rustfmt/clippy 配置文件**：仓库已移除自动 CI 检查工作流（`.github/workflows/ci.yml`），保留 `.github/workflows/build.yml` 与 `.github/workflows/publish.yml` 用于 tag 构建与注册表发布；质量检查需本地手动执行 `cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings`（当前基线全绿），也还没有 `rustfmt.toml` / `clippy.toml` 去固定细粒度规则
 

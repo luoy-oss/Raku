@@ -18,6 +18,7 @@ mod tests;
 #[cfg(test)]
 mod tests_http;
 mod update;
+mod upload;
 
 // 子模块统一复用这些导入，避免每个文件重复声明同一串 axum 类型
 pub(crate) use axum::{
@@ -54,6 +55,7 @@ use self::registry::*;
 use self::system::*;
 use self::tasks::*;
 use self::update::*;
+use self::upload::*;
 
 /// HTTP 请求超时时间
 const HTTP_TIMEOUT_SECS: u64 = 10;

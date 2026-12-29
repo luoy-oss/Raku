@@ -1,4 +1,4 @@
-//! 插件版本更新的统一写路径：单插件换版、批量一键更新与待更新筛选。
+//! 插件写路径：单插件换版、批量一键更新、商店安装与手动上传共用换版实现，以及待更新筛选。
 //!
 //! 禁用旧实例、原子替换文件、按原状态重新加载收在 `replace_and_reload`，安装与更新
 //! 共用同一条写路径；HTTP 处理器只负责解析请求与映射错误。批量入口顺序调用同一个
@@ -122,7 +122,7 @@ pub(crate) async fn update_installed_plugin(
             name,
             asset_name: &asset_name,
             bytes: &bytes,
-            version: &version.version,
+            version: Some(&version.version),
             was_enabled,
             wording: &UPDATE_WORDING,
         },
@@ -160,6 +160,14 @@ pub(crate) const UPDATE_WORDING: ReplaceWording = ReplaceWording {
     log_saved: true,
 };
 
+/// 手动上传插件时的文案：落盘后立即加载，没有注册表版本号可记录。
+pub(crate) const UPLOAD_WORDING: ReplaceWording = ReplaceWording {
+    action: "上传",
+    load_phase: "自动加载",
+    stop_error_prefix: "卸载旧插件失败: ",
+    log_saved: false,
+};
+
 /// 替换插件文件并按原状态重新加载。
 ///
 /// 安装与更新共用这一条写路径：强制停止旧实例、替换文件、记录版本、读取配置并重新加载。
@@ -172,7 +180,8 @@ pub(crate) struct ReplaceRequest<'a> {
     pub(crate) name: &'a str,
     pub(crate) asset_name: &'a str,
     pub(crate) bytes: &'a [u8],
-    pub(crate) version: &'a str,
+    /// 注册表版本号；手动上传没有版本号时传 None，不写版本记录且消息不带版本标签
+    pub(crate) version: Option<&'a str>,
     pub(crate) was_enabled: bool,
     pub(crate) wording: &'a ReplaceWording,
 }
@@ -214,14 +223,19 @@ pub(crate) async fn replace_and_reload(
         .chain(find_disabled_file(&dir, name))
         .collect();
     let target = replace_plugin_file(&dir, asset_name, bytes, &old_paths)?;
-    save_installed_version(&state.plugin_dir, name, version);
-    if wording.log_saved {
-        info!("插件更新成功: {name} v{version}");
+    if let Some(version) = version {
+        save_installed_version(&state.plugin_dir, name, version);
+        if wording.log_saved {
+            info!("插件更新成功: {name} v{version}");
+        }
     }
+    let version_tag = version
+        .map(|version| format!(" v{version}"))
+        .unwrap_or_default();
 
     if !was_enabled {
         return Ok(format!(
-            "插件 {name} v{version} {}成功（插件处于禁用状态，未加载）{zombie_note}",
+            "插件 {name}{version_tag} {}成功（插件处于禁用状态，未加载）{zombie_note}",
             wording.action
         ));
     }
@@ -233,7 +247,7 @@ pub(crate) async fn replace_and_reload(
         Ok(message) => {
             info!("插件 {name} 已{}: {message}", wording.load_phase);
             Ok(format!(
-                "插件 {name} v{version} {}成功并已加载{zombie_note}",
+                "插件 {name}{version_tag} {}成功并已加载{zombie_note}",
                 wording.action
             ))
         }
@@ -243,7 +257,7 @@ pub(crate) async fn replace_and_reload(
                 wording.action, wording.load_phase
             );
             Ok(format!(
-                "插件 {name} v{version} {}成功，但{}失败: {error}{zombie_note}",
+                "插件 {name}{version_tag} {}成功，但{}失败: {error}{zombie_note}",
                 wording.action, wording.load_phase
             ))
         }

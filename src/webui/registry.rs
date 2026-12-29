@@ -310,7 +310,7 @@ pub(crate) async fn api_plugin_install(
             name: &name,
             asset_name: &asset_name,
             bytes: &bytes,
-            version: &version.version,
+            version: Some(&version.version),
             was_enabled: true,
             wording: &super::update::INSTALL_WORDING,
         },
