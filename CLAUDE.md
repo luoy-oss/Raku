@@ -205,6 +205,7 @@ src/
 │   ├── system.rs        # 下载进度 SSE 与进程重启
 │   ├── tasks.rs         # 定时任务列表、手动触发与取消
 │   ├── messages.rs      # 最近收发消息的增量读取（/api/messages）
+│   ├── logs.rs          # 历史日志文件列表与尾部读取（/api/logs/files、/api/logs/file）
 │   ├── tests.rs         # WebUI 单元测试
 │   ├── index.html       # WebUI 主页面
 │   ├── style.css        # 可爱风格样式（粉彩配色 + 动效）
@@ -222,7 +223,7 @@ src/
 - **错误处理**：主体使用 `thiserror` 的 `LNErr` + `Result<T>` 别名；插件系统用 `Box<dyn std::error::Error>` 和 `String`
 - **全局状态**：使用 `lazy_static!` + `tokio::sync::Mutex`（如 `GLOBAL_PLUGIN_MANAGER`, `GLOBAL_SENDER`）
 - **异步运行时**：tokio (full features)，WebSocket 用 tokio-tungstenite
-- **日志**：tracing + tracing-subscriber (env-filter)，通过自定义 `MakeWriter` 同时写入 stdout、全局缓冲区与按启动时刻命名的日志文件（`[logging].dir` / `max_bytes`）；行格式 `[HH:MM:SS.mmm] [E/W/I/D/T] 目标: 消息`，插件经 SDK 日志接口发布到 `luo9_log`，由 `plugin/log_bridge.rs` 并入同一管线
+- **日志**：tracing + tracing-subscriber (env-filter)，通过自定义 `MakeWriter` 同时写入 stdout、全局缓冲区与按启动时刻命名的日志文件（`[logging].dir` / `max_bytes`）；行格式 `[HH:MM:SS.mmm] [E/W/I/D/T] 目标: 消息`，插件经 SDK 日志接口发布到 `luo9_log`，由 `plugin/log_bridge.rs` 并入同一管线；WebUI 日志页除内存缓冲外，可通过 `/api/logs/files` 与 `/api/logs/file` 回看该目录中的历史日志文件（只读文件末尾）
 
 ## WebUI
 
@@ -266,6 +267,8 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 | `/api/plugins/install/{name}` | POST | 从注册表下载安装插件 | 是 |
 | `/api/registry` | GET | 获取可用插件列表（含 tags、sdk_version） | 是 |
 | `/api/logs` | GET | 增量获取日志（`?after=N`） | 是 |
+| `/api/logs/files` | GET | 列出 `[logging].dir` 中的历史日志文件（含当前文件标记与大小） | 是 |
+| `/api/logs/file` | GET | 回看历史日志文件末尾（`?name=&lines=`） | 是 |
 | `/api/messages` | GET | 最近收到与发出的消息（`?after=N`） | 是 |
 | `/api/tasks` | GET | 调度器中的定时任务列表（含 next_run 下次触发时间） | 是 |
 | `/api/tasks/{name}/trigger` | POST | 立即触发一次定时任务 | 是 |
@@ -307,7 +310,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 ## 技术债务
 
-1. **测试覆盖不均**：宿主侧共 104 个单元测试（`src/` 下 `#[test]` / `#[tokio::test]` 统计），集中在 webui（48 个）、plugin/task（7 个，同名覆盖、按名取消、到期匹配、下次触发时间与日期修饰符）、plugin/loader（6 个，命名、失败原因与文件定位）、plugin/log_bridge（3 个，日志载荷解析与宿主格式重放）、message/napcat（5 个）、plugin/manager（5 个，存活巡检、加载失败记录、未加载插件禁用与重载路径）、message/history（4 个，摘要与增量游标）、connection/sender（4 个）、plugin/lifecycle（4 个，等待退出不持有管理器锁、超时结果明确、退出回调超时、无回调不等待）、plugin/sender（2 个）、plugin/runtime（2 个）、config（3 个）、connection/receiver（1 个）、plugin/bus（1 个）、plugin/dispatch（1 个）、plugin/version（1 个）、utils（7 个：logger 3、log_file 2、log_format 2）等；handler 仍无测试
+1. **测试覆盖不均**：宿主侧共 107 个单元测试（`src/` 下 `#[test]` / `#[tokio::test]` 统计），集中在 webui（51 个，含历史日志文件名校验、列表排序与尾部读取）、plugin/task（7 个，同名覆盖、按名取消、到期匹配、下次触发时间与日期修饰符）、plugin/loader（6 个，命名、失败原因与文件定位）、plugin/log_bridge（3 个，日志载荷解析与宿主格式重放）、message/napcat（5 个）、plugin/manager（5 个，存活巡检、加载失败记录、未加载插件禁用与重载路径）、message/history（4 个，摘要与增量游标）、connection/sender（4 个）、plugin/lifecycle（4 个，等待退出不持有管理器锁、超时结果明确、退出回调超时、无回调不等待）、plugin/sender（2 个）、plugin/runtime（2 个）、config（3 个）、connection/receiver（1 个）、plugin/bus（1 个）、plugin/dispatch（1 个）、plugin/version（1 个）、utils（7 个：logger 3、log_file 2、log_format 2）等；handler 仍无测试
 2. **错误处理不统一**：三种模式并存——`LNErr`/`Box<dyn Error>`/`String`，应统一为 `LNErr`
 3. **无 rustfmt/clippy 配置文件**：仓库已移除自动 CI 检查工作流（`.github/workflows/ci.yml`），保留 `.github/workflows/build.yml` 与 `.github/workflows/publish.yml` 用于 tag 构建与注册表发布；质量检查需本地手动执行 `cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings`，也还没有 `rustfmt.toml` / `clippy.toml` 去固定细粒度规则
 

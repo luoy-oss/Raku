@@ -177,6 +177,44 @@ data: {"plugin_name":"example","status":"success","message":"安装成功","prog
 
 增量获取日志（`?after=N`）。`entries[].text` 是完整行文本，格式为 `[HH:MM:SS.mmm] [E/W/I/D/T] 目标: 消息`（如 `[14:30:45.123] [I] plugin: [来源模块] 消息`），行内不重复日期；日期时间在宿主日志文件名 `luo9-YYYYMMDD-HHMMSS-毫秒.log` 中。
 
+### GET /api/logs/files
+
+列出 `[logging].dir` 中宿主生成的日志文件（`luo9-*.log` 与轮转备份 `luo9-*.log.<数字>`），按修改时间从新到旧排序，只包含普通文件。
+
+```json
+{
+  "dir": "logs",
+  "files": [
+    {
+      "name": "luo9-20261229-153440-1798529680123.log",
+      "size": 2048,
+      "modified_at": 1798529680,
+      "current": true
+    }
+  ]
+}
+```
+
+`current` 标记当前进程正在写入的文件；`modified_at` 是修改时间的 Unix 时间戳（秒）。日志系统尚未初始化时返回 500；日志文件创建失败时 `files` 为空数组。
+
+### GET /api/logs/file
+
+回看指定历史日志文件的末尾内容。
+
+- `name`：文件列表中的纯文件名，不符合 `luo9-*.log` / `luo9-*.log.<数字>` 或含路径分隔符时返回 400；文件不存在返回 404。
+- `lines`：返回的最大行数，缺省 1000，范围 1–5000；只读取文件末尾 512 KiB 内的内容并取最后 `lines` 行。
+
+```json
+{
+  "name": "luo9-20261229-153440-1798529680123.log",
+  "content": "[15:34:40.123] [I] luo9_bot: ...",
+  "size": 2048,
+  "truncated": false
+}
+```
+
+`truncated` 为 `true` 表示只返回了文件末尾部分。
+
 ### GET /api/messages
 
 增量获取最近收到与发出的消息（`?after=N`，语义与 `/api/logs` 一致）。

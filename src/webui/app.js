@@ -8,6 +8,8 @@
   // ── 状态 ───────────────────────────────
   let logSeq = 0;
   let logEntries = [];
+  let logViewingFile = '';
+  let logTruncated = false;
   let autoScroll = true;
   let storeData = [];
   let activeTag = 'all';
@@ -99,8 +101,11 @@
         const target = document.getElementById('tab-' + btn.dataset.tab);
         if (target) target.classList.add('active');
 
-        // 切换到日志时刷新
-        if (btn.dataset.tab === 'logs') refreshLogs();
+        // 切换到日志时刷新来源列表与实时增量
+        if (btn.dataset.tab === 'logs') {
+          refreshLogFiles();
+          refreshLogs();
+        }
         // 切换到商店时加载
         if (btn.dataset.tab === 'store') refreshStore();
         // 切换到配置时加载
@@ -120,6 +125,7 @@
     refreshStatus();
     refreshInstalled();
     refreshStore();
+    refreshLogFiles();
     refreshLogs();
   }
 
@@ -1444,11 +1450,14 @@
       shown += 1;
     }
     box.replaceChildren(fragment);
-    document.getElementById('log-count').textContent = shown + ' / ' + logEntries.length + ' 行';
+    const sourceNote = logViewingFile && logTruncated ? '（文件末尾，已截断）' : '';
+    document.getElementById('log-count').textContent = shown + ' / ' + logEntries.length + ' 行' + sourceNote;
     if (autoScroll) box.scrollTop = box.scrollHeight;
   }
 
   async function refreshLogs() {
+    // 查看历史文件时暂停实时增量，避免新日志覆盖历史视图
+    if (logViewingFile) return;
     try {
       const resp = await fetch(apiUrl(`/api/logs?after=${logSeq}`));
       const data = await resp.json();
@@ -1464,18 +1473,97 @@
     }
   }
 
+  function formatFileSize(bytes) {
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+
+  async function refreshLogFiles() {
+    const select = document.getElementById('log-file-select');
+    if (!select) return;
+    try {
+      const resp = await fetch(apiUrl('/api/logs/files'));
+      const data = await resp.json();
+      if (!resp.ok) return;
+      const files = data.files || [];
+      select.replaceChildren();
+      const liveOption = document.createElement('option');
+      liveOption.value = '';
+      liveOption.textContent = '实时日志（内存缓冲）';
+      select.appendChild(liveOption);
+      for (const file of files) {
+        const option = document.createElement('option');
+        option.value = file.name;
+        const currentTag = file.current ? '（当前）' : '';
+        option.textContent = `历史文件：${file.name}${currentTag} · ${formatFileSize(file.size)}`;
+        select.appendChild(option);
+      }
+      if (logViewingFile && !files.some(file => file.name === logViewingFile)) {
+        // 选中的历史文件已被轮转/清理时退回实时日志
+        logViewingFile = '';
+        logTruncated = false;
+        logEntries = [];
+        logSeq = 0;
+        refreshLogs();
+      }
+      select.value = logViewingFile;
+    } catch (e) {
+      console.error('获取历史日志列表失败:', e);
+    }
+  }
+
+  async function loadLogFile(name) {
+    try {
+      const resp = await fetch(apiUrl('/api/logs/file?name=' + encodeURIComponent(name)));
+      const data = await resp.json();
+      if (!resp.ok) {
+        showToast(data.message || '读取历史日志失败', false);
+        return;
+      }
+      logEntries = (data.content || '')
+        .split('\n')
+        .filter(line => line.length > 0)
+        .map((text, index) => ({ seq: index + 1, text }));
+      logTruncated = !!data.truncated;
+      renderLogs();
+      if (logTruncated) {
+        showToast('文件较大，仅显示末尾 ' + logEntries.length + ' 行', true);
+      }
+    } catch (e) {
+      showToast('读取历史日志失败: ' + e.message, false);
+    }
+  }
+
   function initLogs() {
     const checkbox = document.getElementById('log-auto-scroll');
     checkbox.addEventListener('change', () => { autoScroll = checkbox.checked; });
     document.getElementById('log-level-filter').addEventListener('change', renderLogs);
     document.getElementById('log-keyword').addEventListener('input', renderLogs);
+    document.getElementById('log-file-select').addEventListener('change', event => {
+      logViewingFile = event.target.value;
+      logTruncated = false;
+      logEntries = [];
+      logSeq = 0;
+      if (logViewingFile) {
+        loadLogFile(logViewingFile);
+      } else {
+        refreshLogs();
+      }
+    });
     document.getElementById('log-refresh-btn').addEventListener('click', () => {
+      refreshLogFiles();
+      if (logViewingFile) {
+        loadLogFile(logViewingFile);
+        return;
+      }
       logEntries = [];
       logSeq = 0;
       refreshLogs();
     });
     document.getElementById('log-clear-btn').addEventListener('click', () => {
       logEntries = [];
+      logTruncated = false;
       renderLogs();
     });
     document.getElementById('log-copy-btn').addEventListener('click', async () => {

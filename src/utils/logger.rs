@@ -9,6 +9,7 @@
 
 use std::collections::VecDeque;
 use std::io::{IsTerminal, Write};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, Once, OnceLock};
 
 use tracing_subscriber::filter::EnvFilter;
@@ -22,6 +23,9 @@ static INIT: Once = Once::new();
 
 /// 本次启动的日志文件；打开失败时为空，只保留控制台与内存缓冲
 static LOG_FILE: OnceLock<LogFile> = OnceLock::new();
+
+/// 本次启动的日志目录；即使日志文件创建失败也保留配置值，供 WebUI 列出历史日志
+static LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 /// 保留的日志行数：够排一次现场，又不会把内存吃满
 const MAX_LOG_LINES: usize = 1000;
@@ -153,6 +157,7 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for GlobalWriterMaker {
 /// 初始化日志系统：控制台、内存缓冲与日志文件
 pub fn init(level: &str, log_dir: &str, max_bytes: u64) {
     INIT.call_once(|| {
+        let _ = LOG_DIR.set(PathBuf::from(log_dir));
         let log_file = match LogFile::create(log_dir, max_bytes) {
             Ok(file) => {
                 let _ = LOG_FILE.set(file);
@@ -203,6 +208,19 @@ pub fn init(level: &str, log_dir: &str, max_bytes: u64) {
             }
         }
     });
+}
+
+/// 本次启动使用的日志目录（WebUI 历史日志列表使用）
+pub fn log_dir() -> Option<&'static Path> {
+    LOG_DIR.get().map(|path| path.as_path())
+}
+
+/// 当前进程正在写入的日志文件名（未启用日志文件时为空）
+pub fn current_file_name() -> Option<&'static str> {
+    LOG_FILE
+        .get()
+        .and_then(|file| file.path().file_name())
+        .and_then(|name| name.to_str())
 }
 
 #[cfg(test)]

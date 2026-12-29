@@ -77,6 +77,8 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 实时查看机器人日志，支持增量加载和自动滚动。日志行格式为 `[HH:MM:SS.mmm] [E/W/I/D/T] 目标: 消息`（如 `[14:30:45.123] [W] plugin: [来源模块] 消息`），日期由服务端日志文件名 `luo9-YYYYMMDD-HHMMSS-毫秒.log` 携带；插件通过 SDK 日志接口发到 `luo9_log` 的日志与本体日志按同一格式显示，过滤级别仍由 `[logging].level` 决定。
 
+日志页的来源下拉框可在「实时日志（内存缓冲）」与 `[logging].dir` 中的历史日志文件（含轮转备份 `.log.1`，当前写入文件标有「当前」）之间切换。选中历史文件后显示文件末尾最多 1000 行并暂停实时轮询，文件较大时提示已截断；级别/关键词筛选、自动滚动、清屏与复制继续可用。
+
 ## API 端点
 
 静态资源不需要鉴权；`/api/*` 全部走 token 鉴权中间件。
@@ -102,6 +104,8 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 | `/api/plugins/install/{name}` | POST | 从注册表安装 |
 | `/api/registry` | GET | 插件商店列表 |
 | `/api/logs` | GET | 增量日志（`?after=N`） |
+| `/api/logs/files` | GET | 历史日志文件列表（含当前文件标记与大小） |
+| `/api/logs/file` | GET | 回看历史日志文件末尾（`?name=&lines=`） |
 | `/api/messages` | GET | 最近收发消息（`?after=N`） |
 | `/api/tasks` | GET | 调度器中的定时任务（含下次触发时间） |
 | `/api/tasks/{name}/trigger` | POST | 立即触发一次定时任务 |

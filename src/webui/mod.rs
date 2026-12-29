@@ -3,6 +3,7 @@
 //! 各 API 按职责拆分在同级子模块中，路由表仍是唯一的入口清单。
 
 mod config_api;
+mod logs;
 mod messages;
 mod mirrors;
 mod plugins;
@@ -38,6 +39,7 @@ pub(crate) use crate::utils::logger;
 pub(crate) use tower_http::cors::CorsLayer;
 
 use self::config_api::*;
+use self::logs::*;
 use self::messages::*;
 use self::mirrors::*;
 use self::plugins::*;
@@ -437,6 +439,8 @@ pub async fn start(host: &str, port: u16, plugin_dir: String, config_token: Stri
         .route("/api/plugins/install/{name}", post(api_plugin_install))
         .route("/api/registry", get(api_registry))
         .route("/api/logs", get(api_logs))
+        .route("/api/logs/files", get(api_log_files))
+        .route("/api/logs/file", get(api_log_file))
         .route("/api/messages", get(api_messages))
         .route("/api/tasks", get(api_tasks))
         .route("/api/tasks/{name}/trigger", post(api_task_trigger))
