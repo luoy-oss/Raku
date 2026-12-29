@@ -7,6 +7,7 @@ pub(crate) async fn api_status(State(state): State<Arc<WebuiState>>) -> impl Int
     let ws_connected = crate::plugin::sender::is_connected().await;
     let resp = StatusResponse {
         start_timestamp: state.start_timestamp,
+        instance_id: state.instance_id,
         plugin_count: plugins.len(),
         plugins,
         plugin_dir: state.plugin_dir.clone(),

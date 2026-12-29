@@ -16,6 +16,7 @@
   let showBeta = false;
   let confirmResolve = null;
   let authToken = null;
+  let instanceId = null;
 
   // ── Token 管理 ─────────────────────────
   function initToken() {
@@ -134,8 +135,9 @@
     try {
       const resp = await fetch(apiUrl('/api/status'));
       const data = await resp.json();
-      // 更新启动时间戳
+      // 更新启动时间戳与实例标识
       startTimestamp = data.start_timestamp;
+      instanceId = typeof data.instance_id === 'number' ? data.instance_id : null;
       updateLocalUptime();
 
       // 更新插件数量和目录（这些元素可能不存在）
@@ -625,16 +627,16 @@
       if (installed) {
         if (versionSelect) {
           // 已安装 + 有多个版本：可以切到任意（测试）版本
-          actionBtn = `${versionSelect}<button class="btn btn-sm btn-update" onclick="updatePlugin('${esc(p.name)}')">${hasUpdate ? '更新' : '切换版本'}</button>`;
+          actionBtn = `${versionSelect}<button class="btn btn-sm btn-update" onclick="updatePlugin('${esc(p.name)}', this)">${hasUpdate ? '更新' : '切换版本'}</button>`;
         } else if (hasUpdate) {
-          actionBtn = `<button class="btn btn-sm btn-update" onclick="updatePlugin('${esc(p.name)}')">更新</button>`;
+          actionBtn = `<button class="btn btn-sm btn-update" onclick="updatePlugin('${esc(p.name)}', this)">更新</button>`;
         } else {
           actionBtn = '<span class="badge badge-on">已安装</span>';
         }
       } else {
         actionBtn = hasMultipleVersions
-          ? `${versionSelect}<button class="btn btn-sm btn-accent" onclick="installPlugin('${esc(p.name)}', true)">安装</button>`
-          : `<button class="btn btn-sm btn-accent" onclick="installPlugin('${esc(p.name)}')">安装</button>`;
+          ? `${versionSelect}<button class="btn btn-sm btn-accent" onclick="installPlugin('${esc(p.name)}', true, this)">安装</button>`
+          : `<button class="btn btn-sm btn-accent" onclick="installPlugin('${esc(p.name)}', false, this)">安装</button>`;
       }
 
       // 测试版徽章
@@ -805,7 +807,22 @@
     }
   };
 
-  window.installPlugin = async function (name, hasVersionSelect) {
+  // 安装/更新按钮的忙碌态只作用于触发按钮本身，确认弹窗按钮保持固定文案
+  function setPluginActionBusy(btn, label) {
+    if (!btn) return '';
+    const original = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = label;
+    return original;
+  }
+
+  function restorePluginAction(btn, label) {
+    if (!btn) return;
+    btn.disabled = false;
+    if (label) btn.textContent = label;
+  }
+
+  window.installPlugin = async function (name, hasVersionSelect, btn) {
     let version = '';
     if (hasVersionSelect) {
       const sel = document.getElementById('ver-' + name);
@@ -826,14 +843,11 @@
     const ok = await showConfirm('安装插件', confirmMsg);
     if (!ok) return;
 
+    const originalLabel = setPluginActionBusy(btn, '安装中...');
     try {
       let url = `/api/plugins/install/${encodeURIComponent(name)}`;
       if (version) url += `?version=${encodeURIComponent(version)}`;
 
-      // 禁用安装按钮并显示 loading
-      const btn = event.target;
-      btn.disabled = true;
-      btn.textContent = '安装中...';
       prepareDownloadProgress(name);
 
       const resp = await fetch(apiUrl(url), { method: 'POST' });
@@ -851,16 +865,16 @@
         refreshStatus();
       } else {
         reportDownloadError(name, data.message || '安装失败');
-        btn.disabled = false;
-        btn.textContent = '安装';
+        restorePluginAction(btn, originalLabel);
       }
     } catch (e) {
       showToast('请求失败: ' + e.message, false);
       reportDownloadError(name, '请求失败: ' + e.message);
+      restorePluginAction(btn, originalLabel);
     }
   };
 
-  window.updatePlugin = async function (name) {
+  window.updatePlugin = async function (name, btn) {
     const select = document.getElementById('ver-' + name);
     const version = select ? select.value : '';
     const isBeta = /alpha|beta|rc|dev/.test(version);
@@ -869,10 +883,8 @@
     const ok = await showConfirm('更新插件', `确定要把插件 ${name} 更新到 ${target} 吗？${warning}`);
     if (!ok) return;
 
+    const originalLabel = setPluginActionBusy(btn, '更新中...');
     try {
-      const btn = event.target;
-      btn.disabled = true;
-      btn.textContent = '更新中...';
       prepareDownloadProgress(name);
 
       let url = `/api/plugins/${encodeURIComponent(name)}/update`;
@@ -893,12 +905,12 @@
         refreshStatus();
       } else {
         reportDownloadError(name, data.message || '更新失败');
-        btn.disabled = false;
-        btn.textContent = '更新';
+        restorePluginAction(btn, originalLabel);
       }
     } catch (e) {
       showToast('请求失败: ' + e.message, false);
       reportDownloadError(name, '请求失败: ' + e.message);
+      restorePluginAction(btn, originalLabel);
     }
   };
 
@@ -1332,29 +1344,108 @@
   }
 
   // ── 重启功能 ───────────────────────────
+  // 重启后旧 WebUI 会随进程退出；前端轮询 /api/status 的实例标识，
+  // 确认新实例就绪后再刷新页面，不再依赖连接断开后的固定延时重载。
+  const RESTART_POLL_INTERVAL_MS = 1000;
+  const RESTART_POLL_TIMEOUT_MS = 60000;
+  let restartPollTimer = null;
+
+  async function fetchCurrentInstanceId() {
+    if (instanceId !== null) return instanceId;
+    try {
+      const resp = await fetch(apiUrl('/api/status'), { cache: 'no-store' });
+      if (!resp.ok) return null;
+      const data = await resp.json();
+      if (typeof data.instance_id === 'number') {
+        instanceId = data.instance_id;
+        startTimestamp = data.start_timestamp;
+        return instanceId;
+      }
+    } catch (e) {
+      console.error('获取当前实例标识失败:', e);
+    }
+    return null;
+  }
+
+  function setRestartButtonDisabled(disabled) {
+    const btn = document.querySelector('.btn-restart');
+    if (btn) btn.disabled = disabled;
+  }
+
+  function clearRestartPolling() {
+    if (restartPollTimer) {
+      clearTimeout(restartPollTimer);
+      restartPollTimer = null;
+    }
+  }
+
   window.restartBot = async function () {
     const ok = await showConfirm('重启确认', '确定要重启程序吗？所有插件将被重新加载。');
     if (!ok) return;
 
-    // 显示重启进度面板
+    const previousInstanceId = await fetchCurrentInstanceId();
+    if (previousInstanceId === null) {
+      showToast('无法确认当前实例状态，请刷新页面后重试', false);
+      return;
+    }
+
+    clearRestartPolling();
+    setRestartButtonDisabled(true);
     showRestartProgress();
+    updateRestartProgress('restarting', '正在重启，等待服务恢复...', 0);
 
     try {
       const resp = await fetch(apiUrl('/api/restart'), { method: 'POST' });
       const data = await resp.json();
-      if (data.ok) {
-        showToast('重启指令已发送', true);
-        // 启动 SSE 监听重启进度
-        listenRestartProgress();
-      } else {
+      if (!data.ok) {
         showToast('重启失败: ' + data.message, false);
-        hideRestartProgress();
+        updateRestartProgress('error', '重启失败: ' + data.message, null);
+        setRestartButtonDisabled(false);
+        return;
       }
+      showToast('重启指令已发送', true);
+      waitForRestart(previousInstanceId, Date.now());
     } catch (e) {
       showToast('重启请求失败: ' + e.message, false);
-      hideRestartProgress();
+      updateRestartProgress('error', '重启请求失败: ' + e.message, null);
+      setRestartButtonDisabled(false);
     }
   };
+
+  function waitForRestart(previousInstanceId, startedAt) {
+    const poll = async () => {
+      restartPollTimer = null;
+      if (Date.now() - startedAt >= RESTART_POLL_TIMEOUT_MS) {
+        updateRestartProgress('error', '重启超时，请查看日志后手动刷新页面', null);
+        showToast('重启超时，请查看日志后手动刷新页面', false);
+        setRestartButtonDisabled(false);
+        return;
+      }
+
+      try {
+        const resp = await fetch(apiUrl('/api/status'), { cache: 'no-store' });
+        if (resp.status === 401) {
+          // 旧实例不会拒绝当前 token，出现 401 说明新实例已启动且换了访问令牌
+          updateRestartProgress('success', '重启完成，访问令牌已更新，请查看启动日志中的新地址', 1);
+          showToast('重启完成，请使用启动日志中的新访问地址', true);
+          return;
+        }
+        if (resp.ok) {
+          const data = await resp.json();
+          if (typeof data.instance_id === 'number' && data.instance_id !== previousInstanceId) {
+            updateRestartProgress('success', '重启完成，正在刷新页面...', 1);
+            setTimeout(() => window.location.reload(), 800);
+            return;
+          }
+        }
+      } catch (e) {
+        // 重启窗口期服务不可达属于正常现象，继续等待新实例
+      }
+
+      restartPollTimer = setTimeout(poll, RESTART_POLL_INTERVAL_MS);
+    };
+    poll();
+  }
 
   function showRestartProgress() {
     const panel = document.getElementById('restart-progress');
@@ -1363,66 +1454,29 @@
     }
   }
 
-  function hideRestartProgress() {
+  function updateRestartProgress(status, message, progress) {
     const panel = document.getElementById('restart-progress');
-    if (panel) {
-      panel.classList.remove('show');
-    }
-  }
-
-  function listenRestartProgress() {
-    const eventSource = new EventSource(apiUrl('/api/restart-progress'));
-
-    eventSource.onmessage = function (event) {
-      try {
-        const progress = JSON.parse(event.data);
-        updateRestartProgress(progress);
-
-        // 重启完成或失败时
-        if (progress.status === 'success' || progress.status === 'error') {
-          eventSource.close();
-          setTimeout(() => {
-            hideRestartProgress();
-            // 刷新页面
-            window.location.reload();
-          }, 2000);
-        }
-      } catch (e) {
-        console.error('解析重启进度失败:', e);
-      }
-    };
-
-    eventSource.onerror = function () {
-      // 连接断开（可能是重启中），等待后刷新
-      eventSource.close();
-      setTimeout(() => {
-        window.location.reload();
-      }, 3000);
-    };
-  }
-
-  function updateRestartProgress(progress) {
+    const title = document.getElementById('restart-progress-title');
     const bar = document.getElementById('restart-progress-bar');
-    const message = document.getElementById('restart-progress-message');
+    const messageEl = document.getElementById('restart-progress-message');
 
-    if (bar && progress.progress !== null && progress.progress !== undefined) {
-      bar.style.width = `${Math.round(progress.progress * 100)}%`;
-
-      if (progress.status === 'error') {
-        bar.classList.add('error');
-      } else if (progress.status === 'success') {
-        bar.classList.add('success');
+    if (panel) panel.classList.toggle('is-settled', status !== 'restarting');
+    if (title) {
+      title.textContent = status === 'success' ? '重启完成' : status === 'error' ? '重启未完成' : '正在重启';
+    }
+    if (bar) {
+      bar.classList.remove('error', 'success');
+      if (status === 'error') bar.classList.add('error');
+      else if (status === 'success') bar.classList.add('success');
+      if (progress !== null && progress !== undefined) {
+        bar.style.width = `${Math.round(progress * 100)}%`;
       }
     }
-
-    if (message) {
-      message.textContent = progress.message;
-
-      if (progress.status === 'error') {
-        message.classList.add('error');
-      } else if (progress.status === 'success') {
-        message.classList.add('success');
-      }
+    if (messageEl) {
+      messageEl.classList.remove('error', 'success');
+      if (status === 'error') messageEl.classList.add('error');
+      else if (status === 'success') messageEl.classList.add('success');
+      messageEl.textContent = message;
     }
   }
 

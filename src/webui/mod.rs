@@ -202,6 +202,8 @@ pub struct WebuiState {
     pub plugin_dir: String,
     /// 启动时的 Unix 时间戳（秒）
     pub start_timestamp: u64,
+    /// 本次 WebUI 实例标识（毫秒时间戳），前端重启后据此判断新实例已就绪
+    pub instance_id: u64,
     pub token: String,
     pub progress_tx: broadcast::Sender<DownloadProgress>,
     /// 镜像健康检查缓存
@@ -236,6 +238,8 @@ struct PluginInfo {
 struct StatusResponse {
     /// 启动时间的 Unix 时间戳（秒）
     start_timestamp: u64,
+    /// 本次 WebUI 实例标识（毫秒时间戳）
+    instance_id: u64,
     plugin_count: usize,
     plugins: Vec<PluginInfo>,
     plugin_dir: String,
@@ -339,12 +343,13 @@ pub async fn start(host: &str, port: u16, plugin_dir: String, config_token: Stri
     // 下载来源实测表现缓存
     let download_ranking = Arc::new(RwLock::new(DownloadRanking::default()));
 
+    let started_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
     let state = Arc::new(WebuiState {
         plugin_dir,
-        start_timestamp: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs(),
+        start_timestamp: started_at.as_secs(),
+        instance_id: started_at.as_millis() as u64,
         token: token.clone(),
         progress_tx,
         mirror_cache: mirror_cache.clone(),

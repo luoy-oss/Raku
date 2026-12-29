@@ -22,6 +22,15 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 - **自动生成**：未配置时每次启动自动生成随机 token
 - **Cookie 持久化**：首次通过 URL 参数验证后，token 保存到 cookie
 
+## 重启与自动刷新
+
+点击右上角「重启」并确认后，右下角显示重启进度，页面每秒轮询 `GET /api/status` 的 `instance_id`：
+旧实例退出期间连接失败会自动重试，检测到新实例的 `instance_id` 后自动刷新页面，不需要手动按 F5。
+超过 60 秒仍未恢复时面板显示超时错误并恢复重启按钮；`[webui].token` 留空时重启会生成新令牌，
+此时面板会提示改用启动日志中的新访问地址。
+
+插件商店的「安装中... / 更新中...」只作用于被点击的安装或更新按钮，失败会恢复原按钮文案；确认弹窗按钮保持固定的「确认」。
+
 ## 功能标签页
 
 顶部统计条常驻显示运行时间、插件数量与 Napcat 连接状态，下面按标签页组织功能。
@@ -88,7 +97,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 | `/` | GET | 主页面 |
 | `/style.css` | GET | 样式文件 |
 | `/app.js` | GET | 前端脚本 |
-| `/api/status` | GET | 运行状态（运行时间、插件数量、插件目录、WS 连接） |
+| `/api/status` | GET | 运行状态（运行时间、实例标识、插件数量、插件目录、WS 连接） |
 | `/api/plugins` | GET | 插件列表（含 priority、block_enabled、active、load_error） |
 | `/api/plugins/stats` | GET | 各插件运行时统计 |
 | `/api/plugins/upload` | POST | 上传插件文件 |

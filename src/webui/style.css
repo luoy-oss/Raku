@@ -184,6 +184,12 @@ body {
   box-shadow: 0 4px 12px rgba(0,0,0,0.1);
 }
 
+.btn-restart:disabled {
+  opacity: 0.6;
+  cursor: wait;
+  transform: none;
+}
+
 /* ── Container ─────────────────────────── */
 .container {
   max-width: 1080px;
@@ -1261,6 +1267,10 @@ body {
 .restart-progress-icon {
   font-size: 1.3em;
   animation: spin 1s linear infinite;
+}
+
+.restart-progress.is-settled .restart-progress-icon {
+  animation: none;
 }
 
 .restart-progress-title {

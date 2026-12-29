@@ -16,6 +16,7 @@
 ```json
 {
   "start_timestamp": 1797000000,
+  "instance_id": 1797000000123,
   "plugin_count": 5,
   "plugins": [],
   "plugin_dir": "plugins",
@@ -26,6 +27,7 @@
 ```
 
 `start_timestamp` 是进程启动的 Unix 时间戳（秒），前端用它加本地耗时显示运行时长；
+`instance_id` 是每次 WebUI 启动生成的毫秒时间戳，前端在点击重启后轮询该字段，确认变化为新实例后才刷新页面；
 `ws_connected` 是当前 NapCat API 连接状态；`plugins` 给出与 `/api/plugins` 同结构的扫描结果。
 
 ### GET /api/plugins
@@ -305,10 +307,13 @@ data: {"plugin_name":"example","status":"success","message":"安装成功","prog
 ### POST /api/restart
 
 请求进程重启：先向进度通道发送 `status = "restarting"` 事件，再触发宿主重启信号，随后进程自行释放资源并重新初始化。
+WebUI 点击重启后显示重启进度面板，并每秒轮询一次 `GET /api/status` 的 `instance_id`，最长等待 60 秒：
+旧实例退出期间连接失败会自动重试，检测到新的 `instance_id` 后自动刷新页面，无需手动按 F5；超时后保留错误提示并恢复重启按钮。
+若 `[webui].token` 为空，重启会生成新令牌，轮询收到 401 时提示改用启动日志中的新访问地址。
 
 ### GET /api/restart-progress
 
-重启进度 SSE 推送，复用 `/api/download-progress` 的广播通道与事件格式。
+重启进度 SSE 推送，复用 `/api/download-progress` 的广播通道与事件格式；前端重启流程通过 `/api/status` 轮询判断完成，不依赖该 SSE 连接断开的时机。
 
 ## 错误响应
 

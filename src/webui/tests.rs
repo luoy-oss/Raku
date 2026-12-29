@@ -554,6 +554,7 @@ fn test_state(progress_tx: broadcast::Sender<DownloadProgress>) -> WebuiState {
     WebuiState {
         plugin_dir: String::new(),
         start_timestamp: 0,
+        instance_id: 0,
         token: String::new(),
         progress_tx,
         mirror_cache: Arc::new(RwLock::new(None)),
@@ -583,6 +584,23 @@ fn announce_progress_emits_operation_event_with_requested_progress() {
     assert_eq!(event.message, "正在下载 demo");
     assert_eq!(event.progress, Some(0.0));
     assert!(event.source.is_none(), "operation 事件不应带来源");
+}
+
+#[test]
+fn status_response_exposes_instance_id_for_restart_detection() {
+    let resp = StatusResponse {
+        start_timestamp: 1,
+        instance_id: 1_797_000_000_123,
+        plugin_count: 0,
+        plugins: Vec::new(),
+        plugin_dir: String::new(),
+        bot_version: "test".to_string(),
+        webui_version: WEBUI_VERSION.to_string(),
+        ws_connected: false,
+    };
+    let value = serde_json::to_value(resp).unwrap();
+    assert_eq!(value["start_timestamp"], 1);
+    assert_eq!(value["instance_id"], 1_797_000_000_123u64);
 }
 
 #[test]

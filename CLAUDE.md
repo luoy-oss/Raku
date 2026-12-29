@@ -250,6 +250,12 @@ WebUI 支持 token 鉴权保护：
 INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 ```
 
+### 重启与操作按钮状态
+
+- 点击右上角「重启」后，前端展示重启进度并每秒轮询 `/api/status` 的 `instance_id`（每次 WebUI 启动生成的毫秒时间戳），旧实例退出期间连接失败自动重试，检测到新实例后自动刷新页面，无需手动 F5；60 秒超时则保留错误提示并恢复重启按钮
+- `[webui].token` 为空时重启会生成新 token，轮询收到 401 后提示改用启动日志中的新访问地址
+- 插件商店「安装中... / 更新中...」只作用于被点击的安装或更新按钮，失败或请求异常会恢复原按钮文案；确认弹窗按钮保持固定文案
+
 ### API 端点
 
 | 端点 | 方法 | 功能 | 鉴权 |
@@ -257,7 +263,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 | `/` | GET | 主页面（index.html） | 否 |
 | `/style.css` | GET | 样式文件 | 否 |
 | `/app.js` | GET | 前端脚本 | 否 |
-| `/api/status` | GET | 运行时间、插件数量、插件目录 | 是 |
+| `/api/status` | GET | 运行时间、WebUI 实例标识、插件数量、插件目录 | 是 |
 | `/api/plugins` | GET | 已安装插件列表（含 priority、block_enabled、active） | 是 |
 | `/api/plugins/upload` | POST | 上传插件文件并立即加载（multipart；`.disabled` 只保存） | 是 |
 | `/api/plugins/{name}` | DELETE | 删除插件文件 | 是 |
@@ -316,7 +322,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 ## 技术债务
 
-1. **测试覆盖不均**：宿主侧共 119 个单元测试（`src/` 下 `#[test]` / `#[tokio::test]` 统计），集中在 webui（55 个：tests.rs 31、tests_http.rs 18、logs.rs 3、upload.rs 3，含历史日志文件名校验、列表排序与尾部读取、上传目标校验与落盘加载）、plugin/task（9 个，同名覆盖、按名取消、到期匹配、下次触发时间、日期修饰符与字段边界/范围步长校验）、plugin/loader（6 个，命名、失败原因与文件定位）、plugin/log_bridge（3 个，日志载荷解析与宿主格式重放）、message/napcat（5 个）、notice/napcat（2 个，字符串数字字段与戳一戳分类）、request/napcat（1 个）、event/napcat（1 个）、plugin/manager（5 个，存活巡检、加载失败记录、未加载插件禁用与重载路径）、message/history（4 个，摘要与增量游标）、connection/sender（4 个）、plugin/lifecycle（4 个，等待退出不持有管理器锁、超时结果明确、退出回调超时、无回调不等待）、plugin/sender（2 个）、plugin/runtime（2 个）、config（3 个）、connection/receiver（1 个）、plugin/bus（1 个）、plugin/dispatch（1 个）、plugin/version（1 个）、utils（9 个：logger 3、log_file 3、log_format 2、number 1）等；handler 仍无测试
+1. **测试覆盖不均**：宿主侧共 120 个单元测试（`src/` 下 `#[test]` / `#[tokio::test]` 统计），集中在 webui（56 个：tests.rs 32、tests_http.rs 18、logs.rs 3、upload.rs 3，含历史日志文件名校验、列表排序与尾部读取、上传目标校验与落盘加载、状态响应实例标识）、plugin/task（9 个，同名覆盖、按名取消、到期匹配、下次触发时间、日期修饰符与字段边界/范围步长校验）、plugin/loader（6 个，命名、失败原因与文件定位）、plugin/log_bridge（3 个，日志载荷解析与宿主格式重放）、message/napcat（5 个）、notice/napcat（2 个，字符串数字字段与戳一戳分类）、request/napcat（1 个）、event/napcat（1 个）、plugin/manager（5 个，存活巡检、加载失败记录、未加载插件禁用与重载路径）、message/history（4 个，摘要与增量游标）、connection/sender（4 个）、plugin/lifecycle（4 个，等待退出不持有管理器锁、超时结果明确、退出回调超时、无回调不等待）、plugin/sender（2 个）、plugin/runtime（2 个）、config（3 个）、connection/receiver（1 个）、plugin/bus（1 个）、plugin/dispatch（1 个）、plugin/version（1 个）、utils（9 个：logger 3、log_file 3、log_format 2、number 1）等；handler 仍无测试
 2. **错误处理不统一**：三种模式并存——`LNErr`/`Box<dyn Error>`/`String`，应统一为 `LNErr`
 3. **无 rustfmt/clippy 配置文件**：仓库已移除自动 CI 检查工作流（`.github/workflows/ci.yml`），保留 `.github/workflows/build.yml` 与 `.github/workflows/publish.yml` 用于 tag 构建与注册表发布；质量检查需本地手动执行 `cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings`（当前基线全绿），也还没有 `rustfmt.toml` / `clippy.toml` 去固定细粒度规则
 

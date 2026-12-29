@@ -160,6 +160,7 @@ mod tests {
         WebuiState {
             plugin_dir: plugin_dir.to_string_lossy().to_string(),
             start_timestamp: 0,
+            instance_id: 0,
             token: String::new(),
             progress_tx,
             mirror_cache: Arc::new(RwLock::new(None)),
