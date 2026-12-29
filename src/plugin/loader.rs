@@ -282,7 +282,6 @@ impl PluginLoader {
             id: default_id,
             name: plugin_name.clone(),
             version: String::new(),
-            enabled: true,
             path: Some(path.to_string_lossy().to_string()),
             priority: 0,
             block_enabled: false,

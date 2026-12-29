@@ -1,3 +1,4 @@
+use crate::utils::number::unsigned_id;
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 
@@ -67,8 +68,8 @@ impl Request {
             _ => GroupRequestSubType::Unknown,
         };
 
-        let user_id = data.get("user_id").and_then(|v| v.as_u64()).unwrap_or(0);
-        let group_id = data.get("group_id").and_then(|v| v.as_u64());
+        let user_id = data.get("user_id").and_then(unsigned_id).unwrap_or(0);
+        let group_id = data.get("group_id").and_then(unsigned_id);
 
         let comment = data
             .get("comment")
@@ -82,8 +83,8 @@ impl Request {
             .unwrap_or("")
             .to_string();
 
-        let time = data.get("time").and_then(|v| v.as_u64()).unwrap_or(0);
-        let self_id = data.get("self_id").and_then(|v| v.as_u64()).unwrap_or(0);
+        let time = data.get("time").and_then(unsigned_id).unwrap_or(0);
+        let self_id = data.get("self_id").and_then(unsigned_id).unwrap_or(0);
 
         Self {
             time,
@@ -97,5 +98,31 @@ impl Request {
             flag,
             raw_event: data.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn string_numeric_ids_are_parsed_not_zeroed() {
+        let request = Request::new(json!({
+            "request_type": "group",
+            "sub_type": "invite",
+            "user_id": "456",
+            "group_id": "789",
+            "time": "1714500000",
+            "self_id": "987654",
+            "comment": "来玩",
+            "flag": "flag-1"
+        }));
+        assert_eq!(request.request_type, RequestType::Group);
+        assert_eq!(request.sub_type, GroupRequestSubType::Invite);
+        assert_eq!(request.user_id, 456);
+        assert_eq!(request.group_id, Some(789));
+        assert_eq!(request.time, 1714500000);
+        assert_eq!(request.self_id, 987654);
     }
 }

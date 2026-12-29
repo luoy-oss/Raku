@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::sub_type::SubType;
+use crate::utils::number::unsigned_id;
 
 #[derive(Debug, Clone)]
 pub enum MetaEventType {
@@ -52,16 +53,37 @@ impl MetaEvent {
             .unwrap_or(SubType::None);
 
         Self {
-            interval: data.get("interval").and_then(|v| v.as_u64()),
+            interval: data.get("interval").and_then(unsigned_id),
             meta_event_type,
             sub_type,
-            self_id: data.get("self_id").and_then(|v| v.as_u64()).unwrap_or(0),
+            self_id: data.get("self_id").and_then(unsigned_id).unwrap_or(0),
             status: data
                 .get("status")
                 .and_then(|v| serde_json::from_value(v.clone()).ok()),
-            time: data.get("time").and_then(|v| v.as_u64()).unwrap_or(0),
+            time: data.get("time").and_then(unsigned_id).unwrap_or(0),
             raw_event: data.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn string_numeric_fields_are_not_zeroed() {
+        let event = MetaEvent::new(json!({
+            "meta_event_type": "heartbeat",
+            "sub_type": "none",
+            "self_id": "987654",
+            "interval": "30000",
+            "time": "1714500000"
+        }));
+        assert!(matches!(event.meta_event_type, MetaEventType::Heartbeat));
+        assert_eq!(event.self_id, 987654);
+        assert_eq!(event.interval, Some(30000));
+        assert_eq!(event.time, 1714500000);
     }
 }
 

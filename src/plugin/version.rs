@@ -84,7 +84,6 @@ mod tests {
             id: 0,
             name: name.to_string(),
             version: String::new(),
-            enabled: true,
             path: None,
             priority: 0,
             block_enabled: false,

@@ -2,16 +2,21 @@
 //!
 //! 各 API 按职责拆分在同级子模块中，路由表仍是唯一的入口清单。
 
+mod beta;
 mod config_api;
+mod download;
 mod logs;
 mod messages;
 mod mirrors;
 mod plugins;
 mod registry;
+mod semver;
 mod system;
 mod tasks;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_http;
 mod update;
 
 // 子模块统一复用这些导入，避免每个文件重复声明同一串 axum 类型
@@ -38,7 +43,9 @@ pub(crate) use tracing::{debug, info, warn};
 pub(crate) use crate::utils::logger;
 pub(crate) use tower_http::cors::CorsLayer;
 
+use self::beta::*;
 use self::config_api::*;
+use self::download::*;
 use self::logs::*;
 use self::messages::*;
 use self::mirrors::*;
@@ -381,26 +388,17 @@ pub async fn start(host: &str, port: u16, plugin_dir: String, config_token: Stri
         let total = registry.plugins.len();
         let mut success = 0;
         let mut failed = 0;
-        let mut rate_limited = false;
 
         for (name, plugin) in &registry.plugins {
-            // 如果遇到速率限制，停止预加载
-            if rate_limited {
-                warn!("遇到速率限制，跳过剩余插件预加载");
-                break;
-            }
-
             match fetch_beta_releases(&beta_cache_for_preload, &mirror_plan, &plugin.repo).await {
-                Ok(_) => {
-                    success += 1;
-                }
-                Err(e) => {
-                    warn!("预加载测试版失败: {} - {}", name, e);
+                Ok(_) => success += 1,
+                Err(error) => {
                     failed += 1;
-                    // 如果是速率限制错误，标记并停止
-                    if e.contains("速率限制") {
-                        rate_limited = true;
+                    if error.is_rate_limited() {
+                        warn!("预加载测试版命中限流，跳过剩余插件: {} - {}", name, error);
+                        break;
                     }
+                    warn!("预加载测试版失败: {} - {}", name, error);
                 }
             }
             // 避免触发速率限制，每个请求间隔 2秒

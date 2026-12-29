@@ -118,12 +118,14 @@ pub(crate) async fn update_installed_plugin(
     let text = replace_and_reload(
         state,
         &lifecycle,
-        name,
-        &asset_name,
-        &bytes,
-        &version.version,
-        was_enabled,
-        &UPDATE_WORDING,
+        ReplaceRequest {
+            name,
+            asset_name: &asset_name,
+            bytes: &bytes,
+            version: &version.version,
+            was_enabled,
+            wording: &UPDATE_WORDING,
+        },
     )
     .await
     .map_err(UpdateError::Failed)?;
@@ -165,16 +167,29 @@ pub(crate) const UPDATE_WORDING: ReplaceWording = ReplaceWording {
 /// 等待线程退出发生在管理器锁之外，最多等 5 秒；即使旧线程没有响应取消，
 /// 也继续替换并加载新实例，旧线程留在后台收尾。
 /// 下载前的版本解析、是否已安装等检查由调用方负责。
+/// 一次换版请求的参数集合，避免写路径函数参数过多。
+pub(crate) struct ReplaceRequest<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) asset_name: &'a str,
+    pub(crate) bytes: &'a [u8],
+    pub(crate) version: &'a str,
+    pub(crate) was_enabled: bool,
+    pub(crate) wording: &'a ReplaceWording,
+}
+
 pub(crate) async fn replace_and_reload(
     state: &WebuiState,
     lifecycle: &crate::plugin::PluginLifecycle,
-    name: &str,
-    asset_name: &str,
-    bytes: &[u8],
-    version: &str,
-    was_enabled: bool,
-    wording: &ReplaceWording,
+    request: ReplaceRequest<'_>,
 ) -> Result<String, String> {
+    let ReplaceRequest {
+        name,
+        asset_name,
+        bytes,
+        version,
+        was_enabled,
+        wording,
+    } = request;
     let dir = PathBuf::from(&state.plugin_dir);
 
     // 替换任何旧文件前先强制停止运行实例；等待在管理器锁之外，旧线程不退出也继续
@@ -272,48 +287,24 @@ pub(crate) async fn api_plugin_update(
         match resolve_plugin_version(&state, plugin, &mirror_plan, q.version.as_deref()).await {
             Ok(version) => version,
             Err(error) => {
-                announce_progress(
-                    &state,
-                    &name,
-                    ProgressStatus::Error,
-                    &error,
-                    Some(1.0),
-                );
+                announce_progress(&state, &name, ProgressStatus::Error, &error, Some(1.0));
                 return json_err(StatusCode::NOT_FOUND, &error).into_response();
             }
         };
 
     match update_installed_plugin(&state, &name, &plugin.repo, &version).await {
         Ok(UpdateOutcome::Updated(message)) => {
-            announce_progress(
-                &state,
-                &name,
-                ProgressStatus::Success,
-                &message,
-                Some(1.0),
-            );
+            announce_progress(&state, &name, ProgressStatus::Success, &message, Some(1.0));
             json_ok(&message).into_response()
         }
         Ok(UpdateOutcome::Unchanged(message)) => json_ok(&message).into_response(),
         Err(UpdateError::NotInstalled) => {
             let message = format!("插件 {name} 未安装");
-            announce_progress(
-                &state,
-                &name,
-                ProgressStatus::Error,
-                &message,
-                Some(1.0),
-            );
+            announce_progress(&state, &name, ProgressStatus::Error, &message, Some(1.0));
             json_err(StatusCode::NOT_FOUND, &message).into_response()
         }
         Err(UpdateError::Failed(error)) => {
-            announce_progress(
-                &state,
-                &name,
-                ProgressStatus::Error,
-                &error,
-                Some(1.0),
-            );
+            announce_progress(&state, &name, ProgressStatus::Error, &error, Some(1.0));
             json_err(StatusCode::INTERNAL_SERVER_ERROR, &error).into_response()
         }
     }

@@ -115,7 +115,7 @@ SDK 通过 `BusPayload::parse()` 反序列化，见 [Payload 载荷格式](/sdk/
 |---|---|---|
 | `friend_add` | 好友添加 | `user_id` |
 | `friend_recall` | 好友撤回 | `user_id`, `message_id` |
-| `friend_poke` | 好友戳一戳（`NoticeType::FriendPoke`；当前解析把 `notify` + `poke` 归为 `poke`） | `user_id`, `target_id` |
+| `friend_poke` | 好友戳一戳（`notify` + `poke` 且无 `group_id` → `NoticeType::FriendPoke`；带 `group_id` 归 `poke`） | `user_id`, `target_id` |
 | `group_admin` | 管理员变动 | `group_id`, `user_id`, `sub_type`(Set/Unset) |
 | `group_ban` | 群禁言 | `group_id`, `user_id`, `operator_id`, `duration`, `sub_type`(Ban/LiftBan/Unban) |
 | `group_increase` | 成员增加 | `group_id`, `user_id`, `operator_id`, `sub_type`(Approve/Invite/Add) |
@@ -131,6 +131,8 @@ SDK 通过 `BusPayload::parse()` 反序列化，见 [Payload 载荷格式](/sdk/
 | `group_msg_emoji_like` | 表情回应（NapCat 扩展） | `group_id`, `user_id`, `message_id` |
 | `notify` | 其他通知（未归入 `poke`/`lucky_king`/`honor`/`title` 的 notify，由 `sub_type` 区分） | 按 `sub_type` 读取对应字段 |
 | `unknown` | 未识别的通知类型 | `raw_event` 保留原始事件 |
+
+消息、通知、请求、元事件里的数字字段（`user_id`、`group_id`、`message_id`、`time`、`self_id` 等）统一兼容 JSON 数字与十进制字符串两种写法，字符串不会被静默解析成 0。
 
 ## 请求事件
 

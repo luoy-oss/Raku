@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::sub_type::SubType;
+use crate::utils::number::{signed_id, unsigned_id};
 
 /// 消息发送者信息
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -78,13 +79,6 @@ pub struct Message {
     pub raw_event: Value,
 }
 
-fn unsigned_id(value: &Value) -> Option<u64> {
-    value.as_u64().or_else(|| value.as_str()?.parse().ok())
-}
-fn signed_id(value: &Value) -> Option<i64> {
-    value.as_i64().or_else(|| value.as_str()?.parse().ok())
-}
-
 impl Message {
     pub fn new(data: Value) -> Self {
         let message_type = match data.get("message_type").and_then(|v| v.as_str()) {
@@ -96,14 +90,7 @@ impl Message {
         let sub_type = SubType::deserialize(data.get("sub_type").unwrap_or(&Value::Null))
             .unwrap_or(SubType::None);
 
-        let message_id = data
-            .get("message_id")
-            .and_then(unsigned_id)
-            .or_else(|| {
-                data.get("message_id")
-                    .and_then(|v| v.as_str().and_then(|s| s.parse().ok()))
-            })
-            .unwrap_or(0);
+        let message_id = data.get("message_id").and_then(unsigned_id).unwrap_or(0);
 
         let message_seq = data.get("message_seq").and_then(unsigned_id);
         let real_id = data.get("real_id").and_then(unsigned_id);

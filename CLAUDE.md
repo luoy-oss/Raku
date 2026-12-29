@@ -130,7 +130,7 @@ Napcat ──WebSocket──> Receiver（监听 ws_client_port，示例 :7000）
 | `W` | 最近工作日（不跨月） | `0 0 0 15W * *` |
 | `#` | 第N个星期X | `0 0 0 * * 2#3`（第3个周一） |
 
-月字段支持 `JAN-DEC`，周字段支持 `SUN-SAT`（0 和 7 都是周日）。
+月字段支持 `JAN-DEC`，周字段支持 `SUN-SAT`（0 和 7 都是周日）；范围可带步长（`a-b/step`），月/周名称可写范围与列表，日与周都写具体值时匹配任一（任一方为 `*`/`?` 时只看另一方），越界字段在解析阶段直接拒绝。
 
 **注意**：`luo9_task` 有 latch 机制——topic 上发布过的最后一条消息会被新订阅者立刻收到。插件收 tick 时要按 `task_name` 判断是不是自己关心的任务，不要把 latch 重放的旧 tick 当成新触发。
 
@@ -198,7 +198,10 @@ src/
 ├── webui/
 │   ├── mod.rs           # WebUI 入口：状态、路由表、鉴权中间件、静态资源
 │   ├── mirrors.rs       # 镜像健康检查、镜像选择、镜像 URL 拼装
-│   ├── registry.rs      # 注册表、GitHub Release、版本解析、下载安装
+│   ├── registry.rs      # 注册表解析、插件安装与商店列表
+│   ├── download.rs      # 并行下载竞争、进度推送与来源实测速度排序
+│   ├── semver.rs        # 语义化版本比较、测试版版本转换与平台识别
+│   ├── beta.rs          # GitHub Release 测试版查询、缓存与类型化限流错误
 │   ├── plugins.rs       # 插件扫描、启停/热重载、上传、删除、优先级与阻断
 │   ├── update.rs        # 换版写路径：单插件更新、一键批量更新、待更新筛选
 │   ├── config_api.rs    # 配置读写与运行日志查询
@@ -206,14 +209,16 @@ src/
 │   ├── tasks.rs         # 定时任务列表、手动触发与取消
 │   ├── messages.rs      # 最近收发消息的增量读取（/api/messages）
 │   ├── logs.rs          # 历史日志文件列表与尾部读取（/api/logs/files、/api/logs/file）
-│   ├── tests.rs         # WebUI 单元测试
+│   ├── tests.rs         # WebUI 核心单元测试
+│   ├── tests_http.rs    # HTTP / 下载竞争 / 注册表解析测试
 │   ├── index.html       # WebUI 主页面
 │   ├── style.css        # 可爱风格样式（粉彩配色 + 动效）
 │   └── app.js           # 前端逻辑（标签切换/插件管理/日志查看/消息流水）
 ├── utils/
 │   ├── log_file.rs      # 按启动时刻命名的日志文件（轮转/重建），日期时间在文件名里
 │   ├── log_format.rs    # 紧凑行格式 `[HH:MM:SS.mmm] [E/W/I/D/T] 目标: 消息`
-│   └── logger.rs        # tracing-subscriber 初始化 + 全局日志缓冲区（供 WebUI）
+│   ├── logger.rs        # tracing-subscriber 初始化 + 全局日志缓冲区（供 WebUI）
+│   └── number.rs        # OneBot 事件数字字段统一解析（JSON 数字与十进制字符串）
 ```
 
 ## 开发规范
@@ -310,9 +315,9 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 ## 技术债务
 
-1. **测试覆盖不均**：宿主侧共 107 个单元测试（`src/` 下 `#[test]` / `#[tokio::test]` 统计），集中在 webui（51 个，含历史日志文件名校验、列表排序与尾部读取）、plugin/task（7 个，同名覆盖、按名取消、到期匹配、下次触发时间与日期修饰符）、plugin/loader（6 个，命名、失败原因与文件定位）、plugin/log_bridge（3 个，日志载荷解析与宿主格式重放）、message/napcat（5 个）、plugin/manager（5 个，存活巡检、加载失败记录、未加载插件禁用与重载路径）、message/history（4 个，摘要与增量游标）、connection/sender（4 个）、plugin/lifecycle（4 个，等待退出不持有管理器锁、超时结果明确、退出回调超时、无回调不等待）、plugin/sender（2 个）、plugin/runtime（2 个）、config（3 个）、connection/receiver（1 个）、plugin/bus（1 个）、plugin/dispatch（1 个）、plugin/version（1 个）、utils（7 个：logger 3、log_file 2、log_format 2）等；handler 仍无测试
+1. **测试覆盖不均**：宿主侧共 116 个单元测试（`src/` 下 `#[test]` / `#[tokio::test]` 统计），集中在 webui（52 个：tests.rs 31、tests_http.rs 18、logs.rs 3，含历史日志文件名校验、列表排序与尾部读取）、plugin/task（9 个，同名覆盖、按名取消、到期匹配、下次触发时间、日期修饰符与字段边界/范围步长校验）、plugin/loader（6 个，命名、失败原因与文件定位）、plugin/log_bridge（3 个，日志载荷解析与宿主格式重放）、message/napcat（5 个）、notice/napcat（2 个，字符串数字字段与戳一戳分类）、request/napcat（1 个）、event/napcat（1 个）、plugin/manager（5 个，存活巡检、加载失败记录、未加载插件禁用与重载路径）、message/history（4 个，摘要与增量游标）、connection/sender（4 个）、plugin/lifecycle（4 个，等待退出不持有管理器锁、超时结果明确、退出回调超时、无回调不等待）、plugin/sender（2 个）、plugin/runtime（2 个）、config（3 个）、connection/receiver（1 个）、plugin/bus（1 个）、plugin/dispatch（1 个）、plugin/version（1 个）、utils（9 个：logger 3、log_file 3、log_format 2、number 1）等；handler 仍无测试
 2. **错误处理不统一**：三种模式并存——`LNErr`/`Box<dyn Error>`/`String`，应统一为 `LNErr`
-3. **无 rustfmt/clippy 配置文件**：仓库已移除自动 CI 检查工作流（`.github/workflows/ci.yml`），保留 `.github/workflows/build.yml` 与 `.github/workflows/publish.yml` 用于 tag 构建与注册表发布；质量检查需本地手动执行 `cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings`，也还没有 `rustfmt.toml` / `clippy.toml` 去固定细粒度规则
+3. **无 rustfmt/clippy 配置文件**：仓库已移除自动 CI 检查工作流（`.github/workflows/ci.yml`），保留 `.github/workflows/build.yml` 与 `.github/workflows/publish.yml` 用于 tag 构建与注册表发布；质量检查需本地手动执行 `cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings`（当前基线全绿），也还没有 `rustfmt.toml` / `clippy.toml` 去固定细粒度规则
 
 ## FFI 接口约定
 
@@ -342,13 +347,13 @@ extern "C" fn plugin_exit()  // 可选导出；宿主卸载前调用，未导出
 
 ```
 luo9_bot (宿主)
-  └── luo9_sdk = "0.8.0-beta.4"（crates.io）  ← 提供 Bus、Bot、Command 与 NapCat 封装
+  └── luo9_sdk = "0.8.0-beta.6"（crates.io）  ← 提供 Bus、Bot、Command 与 NapCat 封装
         └── 链接 luo9_core（cdylib，仅依赖 libc）  ← FFI 实现层
 ```
 
 Core 层极简：仅 `libc` 一个依赖。`serde`/`serde_json`/`libloading` 等业务依赖由宿主自行引入。
 
-`luo9_sdk` 从 crates.io 依赖 `0.8.0-beta.4`（见 `Cargo.toml`）；SDK 与示例插件的源码在独立仓库，不在本仓库内。
+`luo9_sdk` 从 crates.io 依赖 `0.8.0-beta.6`（见 `Cargo.toml`）；SDK 与示例插件的源码在独立仓库，不在本仓库内。
 
 ## 多语言 SDK
 

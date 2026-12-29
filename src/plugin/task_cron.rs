@@ -17,6 +17,10 @@ enum FieldSet {
 }
 
 impl FieldSet {
+    fn is_any(&self) -> bool {
+        matches!(self, FieldSet::Any)
+    }
+
     fn matches(&self, value: u32, ctx: &MatchContext) -> bool {
         match self {
             FieldSet::Any => true,
@@ -138,9 +142,16 @@ impl CronExpr {
     }
 
     fn date_matches(&self, date: NaiveDate, ctx: &MatchContext) -> bool {
-        // 日和周的互斥规则：任一为 ? 则跳过该字段
         let weekday = normalize_weekday(date.weekday().num_days_from_sunday());
-        self.days.matches(date.day(), ctx) && self.weekdays.matches(weekday, ctx)
+        // 通配字段被忽略；日与周都受限时按标准 cron 语义取并集
+        match (self.days.is_any(), self.weekdays.is_any()) {
+            (true, true) => true,
+            (true, false) => self.weekdays.matches(weekday, ctx),
+            (false, true) => self.days.matches(date.day(), ctx),
+            (false, false) => {
+                self.days.matches(date.day(), ctx) || self.weekdays.matches(weekday, ctx)
+            }
+        }
     }
 
     fn time_matches(&self, hour: u32, minute: u32, second: u32, ctx: &MatchContext) -> bool {
@@ -178,7 +189,32 @@ impl CronExpr {
     }
 }
 
-// ── 标准字段解析（秒、分、时）────────────────────────────────
+// ── 字段解析 ──────────────────────────────────────────────────
+
+const MONTH_NAMES: &[(&str, &str)] = &[
+    ("JAN", "1"),
+    ("FEB", "2"),
+    ("MAR", "3"),
+    ("APR", "4"),
+    ("MAY", "5"),
+    ("JUN", "6"),
+    ("JUL", "7"),
+    ("AUG", "8"),
+    ("SEP", "9"),
+    ("OCT", "10"),
+    ("NOV", "11"),
+    ("DEC", "12"),
+];
+
+const WEEKDAY_NAMES: &[(&str, &str)] = &[
+    ("SUN", "0"),
+    ("MON", "1"),
+    ("TUE", "2"),
+    ("WED", "3"),
+    ("THU", "4"),
+    ("FRI", "5"),
+    ("SAT", "6"),
+];
 
 fn parse_std_field(field: &str, min: u32, max: u32) -> Option<FieldSet> {
     if field == "*" || field == "?" {
@@ -191,44 +227,71 @@ fn parse_std_field(field: &str, min: u32, max: u32) -> Option<FieldSet> {
     Some(FieldSet::Values(set))
 }
 
+/// 解析列表中的一段：支持 `a`、`a-b`、`*`、`a/step`、`a-b/step`、`*/step`，并校验边界。
 fn parse_range_part(part: &str, min: u32, max: u32, set: &mut HashSet<u32>) -> Option<()> {
-    if let Some((base, step_str)) = part.split_once('/') {
-        let step: u32 = step_str.parse().ok()?;
-        if step == 0 {
+    if part.is_empty() {
+        return None;
+    }
+    let (range, step) = match part.split_once('/') {
+        Some((range, step_str)) => {
+            let step: u32 = step_str.parse().ok()?;
+            if step == 0 {
+                return None;
+            }
+            (range, Some(step))
+        }
+        None => (part, None),
+    };
+    let (start, end) = if range == "*" {
+        (min, max)
+    } else if let Some((left, right)) = range.split_once('-') {
+        if right.contains('-') {
             return None;
         }
-        let start = if base == "*" || base.is_empty() {
-            min
-        } else {
-            base.parse().ok()?
-        };
-        let mut v = start;
-        while v <= max {
-            set.insert(v);
-            v += step;
+        let start: u32 = left.parse().ok()?;
+        let end: u32 = right.parse().ok()?;
+        if start > end {
+            return None;
         }
-    } else if part == "*" {
-        set.extend(min..=max);
-    } else if let Some((a, b)) = part.split_once('-') {
-        let a: u32 = a.parse().ok()?;
-        let b: u32 = b.parse().ok()?;
-        set.extend(a..=b);
+        (start, end)
     } else {
-        set.insert(part.parse().ok()?);
+        let value: u32 = range.parse().ok()?;
+        match step {
+            Some(_) => (value, max),
+            None => {
+                if value < min || value > max {
+                    return None;
+                }
+                set.insert(value);
+                return Some(());
+            }
+        }
+    };
+    if start < min || end > max {
+        return None;
+    }
+    let stride = step.unwrap_or(1);
+    let mut value = start;
+    while value <= end {
+        set.insert(value);
+        let Some(next) = value.checked_add(stride) else {
+            break;
+        };
+        if next > end {
+            break;
+        }
+        value = next;
     }
     Some(())
 }
 
-// ── 日字段解析（支持 ? L W）──────────────────────────────────
-
 fn parse_day_field(field: &str) -> Option<FieldSet> {
-    if field == "?" {
+    if field == "*" || field == "?" {
         return Some(FieldSet::Any);
     }
     if field == "L" {
         return Some(FieldSet::LastDay);
     }
-    // 检查 W 修饰符
     if let Some(day_str) = field.strip_suffix('W') {
         let day: u32 = day_str.parse().ok()?;
         if !(1..=31).contains(&day) {
@@ -236,10 +299,12 @@ fn parse_day_field(field: &str) -> Option<FieldSet> {
         }
         return Some(FieldSet::NearestWeekday(day));
     }
-    parse_std_field(field, 1, 31)
+    let mut set = HashSet::new();
+    field
+        .split(',')
+        .try_for_each(|part| parse_range_part(part, 1, 31, &mut set))?;
+    Some(FieldSet::Values(set))
 }
-
-// ── 月字段解析（支持月份名）──────────────────────────────────
 
 fn parse_month_field(field: &str) -> Option<HashSet<u32>> {
     if field == "*" || field == "?" {
@@ -247,104 +312,75 @@ fn parse_month_field(field: &str) -> Option<HashSet<u32>> {
     }
     let mut set = HashSet::new();
     field.split(',').try_for_each(|part| {
-        let normalized = normalize_month_name(part);
+        let normalized = normalize_tokens(part, MONTH_NAMES);
         parse_range_part(&normalized, 1, 12, &mut set)
     })?;
     Some(set)
 }
 
-// ── 月份/星期名称归一化 ────────────────────────────────────────
-
-/// 名称归一化通用辅助：不区分大小写查表，命中返回对应数字串，未命中原样返回交由解析报错
 fn normalize_name(raw: &str, table: &[(&str, &str)]) -> String {
     let upper = raw.to_uppercase();
-    for (name, value) in table.iter().copied() {
-        if name == upper.as_str() {
-            return value.to_string();
+    table
+        .iter()
+        .find(|(name, _)| *name == upper)
+        .map(|(_, value)| (*value).to_string())
+        .unwrap_or_else(|| raw.to_string())
+}
+
+/// 归一化片段里的月份/星期名称，保留 `-` 与 `/` 分隔符，让范围、列表与步长共用解析器。
+fn normalize_tokens(part: &str, table: &[(&str, &str)]) -> String {
+    let mut normalized = String::with_capacity(part.len());
+    for segment in part.split_inclusive(['-', '/']) {
+        let separator = segment.chars().last().filter(|c| *c == '-' || *c == '/');
+        if let Some(sep) = separator {
+            let token = &segment[..segment.len() - sep.len_utf8()];
+            normalized.push_str(&normalize_name(token, table));
+            normalized.push(sep);
+        } else {
+            normalized.push_str(&normalize_name(segment, table));
         }
     }
-    raw.to_string()
+    normalized
 }
 
-/// 月份缩写归一化（JAN=1 .. DEC=12）
-fn normalize_month_name(s: &str) -> String {
-    const MONTHS: &[(&str, &str)] = &[
-        ("JAN", "1"), ("FEB", "2"), ("MAR", "3"), ("APR", "4"),
-        ("MAY", "5"), ("JUN", "6"), ("JUL", "7"), ("AUG", "8"),
-        ("SEP", "9"), ("OCT", "10"), ("NOV", "11"), ("DEC", "12"),
-    ];
-    normalize_name(s, MONTHS)
+fn parse_weekday_token(raw: &str) -> Option<u32> {
+    let normalized = normalize_name(raw, WEEKDAY_NAMES);
+    let weekday: u32 = normalized.parse().ok()?;
+    (weekday <= 7).then_some(weekday)
 }
-
-/// 星期缩写归一化（SUN=0 .. SAT=6；0 与 7 都表示周日）
-fn normalize_weekday_name(s: &str) -> String {
-    const WEEKDAYS: &[(&str, &str)] = &[
-        ("SUN", "0"), ("MON", "1"), ("TUE", "2"), ("WED", "3"),
-        ("THU", "4"), ("FRI", "5"), ("SAT", "6"),
-    ];
-    normalize_name(s, WEEKDAYS)
-}
-
-// ── 周字段解析（支持 ? L # 星期名）────────────────────────────
 
 fn parse_weekday_field(field: &str) -> Option<FieldSet> {
     if field == "?" {
         return Some(FieldSet::Any);
     }
-    // 检查 # 修饰符: 2#3 = 当月第 3 个周一
     if let Some((wd_str, n_str)) = field.split_once('#') {
-        let weekday = normalize_weekday_name(wd_str).parse().ok()?;
+        let weekday = parse_weekday_token(wd_str)?;
         let n: u32 = n_str.parse().ok()?;
-        if weekday > 7 || !(1..=5).contains(&n) {
+        if !(1..=5).contains(&n) {
             return None;
         }
         return Some(FieldSet::NthWeekday { weekday, n });
     }
-    // 检查 L 修饰符: 5L = 当月最后一个周五
     if let Some(wd_str) = field.strip_suffix('L') {
-        let weekday = normalize_weekday_name(wd_str).parse().ok()?;
-        if weekday > 7 {
-            return None;
-        }
+        let weekday = parse_weekday_token(wd_str)?;
         return Some(FieldSet::LastWeekday(weekday));
     }
-    // 普通值
     parse_std_weekday_field(field)
 }
 
-/// 普通周字段：先归一化星期名称，再复用范围/步长/列表解析（0 与 7 都按周日处理）
 fn parse_std_weekday_field(field: &str) -> Option<FieldSet> {
     if field == "*" {
         return Some(FieldSet::Any);
     }
     let mut set = HashSet::new();
     field.split(',').try_for_each(|part| {
-        let normalized = normalize_weekday_tokens(part);
+        let normalized = normalize_tokens(part, WEEKDAY_NAMES);
         parse_range_part(&normalized, 0, 7, &mut set)
     })?;
     // 0 与 7 都表示周日，统一成 date_matches 使用的 7 口径
     Some(FieldSet::Values(
         set.into_iter().map(normalize_weekday).collect(),
     ))
-}
-
-/// 归一化星期片段里的名称，保留 `-`、`/` 分隔符与数字，非名称 token 原样交给范围解析
-fn normalize_weekday_tokens(part: &str) -> String {
-    let mut normalized = String::with_capacity(part.len());
-    for segment in part.split_inclusive(|c: char| c == '-' || c == '/') {
-        if let Some(sep) = segment
-            .chars()
-            .last()
-            .filter(|c| *c == '-' || *c == '/')
-        {
-            let token = &segment[..segment.len() - sep.len_utf8()];
-            normalized.push_str(&normalize_weekday_name(token));
-            normalized.push(sep);
-        } else {
-            normalized.push_str(&normalize_weekday_name(segment));
-        }
-    }
-    normalized
 }
 
 // ── 日期计算辅助函数 ──────────────────────────────────────────
@@ -378,7 +414,7 @@ fn last_weekday_of_month(year: i32, month: u32, weekday: u32) -> Option<u32> {
     let last = days_in_month(year, month);
     let date = NaiveDate::from_ymd_opt(year, month, last)?;
     let wd = date.weekday().num_days_from_sunday();
-    let wd = normalize_weekday(wd); // 0=Sun → 7
+    let wd = normalize_weekday(wd);
     let diff = (wd as i32 - weekday as i32 + 7) % 7;
     last.checked_sub(diff as u32)
 }
@@ -396,14 +432,14 @@ fn nearest_weekday(year: i32, month: u32, day: u32) -> Option<u32> {
             } else {
                 Some(day - 2)
             }
-        } // Sun → Mon (or Fri if month end)
+        }
         6 => {
             if day > 1 {
                 Some(day - 1)
             } else {
                 Some(day + 2)
             }
-        } // Sat → Fri (or Mon if month start)
+        }
         _ => Some(day),
     }
 }

@@ -36,7 +36,6 @@ pub struct PluginInfo {
     pub id: usize,
     pub name: String,
     pub version: String,
-    pub enabled: bool,
     pub path: Option<String>,
     pub priority: i32,
     pub block_enabled: bool,
@@ -381,13 +380,18 @@ impl PluginManager {
         }
     }
 
+    /// 记录一次成功分发：累计耗时、最后耗时与活跃时间
+    fn record_dispatch_elapsed(info: &mut PluginInfo, response_time_us: u64) {
+        info.stats.total_response_time_us += response_time_us;
+        info.stats.last_response_time_us = response_time_us;
+        info.stats.last_active = Some(std::time::Instant::now());
+    }
+
     /// 更新插件消息统计
     pub fn update_message_stats(&mut self, name: &str, response_time_us: u64) {
         if let Some(info) = self.plugin_infos.iter_mut().find(|p| p.name == name) {
             info.stats.message_count += 1;
-            info.stats.total_response_time_us += response_time_us;
-            info.stats.last_response_time_us = response_time_us;
-            info.stats.last_active = Some(std::time::Instant::now());
+            Self::record_dispatch_elapsed(info, response_time_us);
         }
     }
 
@@ -395,9 +399,7 @@ impl PluginManager {
     pub fn update_notice_stats(&mut self, name: &str, response_time_us: u64) {
         if let Some(info) = self.plugin_infos.iter_mut().find(|p| p.name == name) {
             info.stats.notice_count += 1;
-            info.stats.total_response_time_us += response_time_us;
-            info.stats.last_response_time_us = response_time_us;
-            info.stats.last_active = Some(std::time::Instant::now());
+            Self::record_dispatch_elapsed(info, response_time_us);
         }
     }
 
@@ -405,9 +407,7 @@ impl PluginManager {
     pub fn update_meta_event_stats(&mut self, name: &str, response_time_us: u64) {
         if let Some(info) = self.plugin_infos.iter_mut().find(|p| p.name == name) {
             info.stats.meta_event_count += 1;
-            info.stats.total_response_time_us += response_time_us;
-            info.stats.last_response_time_us = response_time_us;
-            info.stats.last_active = Some(std::time::Instant::now());
+            Self::record_dispatch_elapsed(info, response_time_us);
         }
     }
 
@@ -422,9 +422,7 @@ impl PluginManager {
     pub fn update_request_stats(&mut self, name: &str, response_time_us: u64) {
         if let Some(info) = self.plugin_infos.iter_mut().find(|p| p.name == name) {
             info.stats.request_count += 1;
-            info.stats.total_response_time_us += response_time_us;
-            info.stats.last_response_time_us = response_time_us;
-            info.stats.last_active = Some(std::time::Instant::now());
+            Self::record_dispatch_elapsed(info, response_time_us);
         }
     }
 
@@ -573,7 +571,6 @@ mod tests {
             id: 0,
             name: name.to_string(),
             version: String::new(),
-            enabled: true,
             path: Some(format!("{name}.dll")),
             priority: 0,
             block_enabled: false,

@@ -19,7 +19,7 @@
   "plugin_count": 5,
   "plugins": [],
   "plugin_dir": "plugins",
-  "bot_version": "0.1.0-beta.24",
+  "bot_version": "0.1.0-beta.26",
   "webui_version": "1.0.0",
   "ws_connected": true
 }

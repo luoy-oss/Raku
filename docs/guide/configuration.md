@@ -27,7 +27,7 @@ ws_client_port = 7000
 ws_server_host = "127.0.0.1"
 ws_server_port = 3000
 timeout_seconds = 10
-token = ""
+token = "token"
 
 [logging]
 level = "info"
