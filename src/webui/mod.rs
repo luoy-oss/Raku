@@ -5,6 +5,7 @@
 mod beta;
 mod config_api;
 mod download;
+mod host_update;
 mod logs;
 mod messages;
 mod mirrors;
@@ -47,6 +48,7 @@ pub(crate) use tower_http::cors::CorsLayer;
 use self::beta::*;
 use self::config_api::*;
 use self::download::*;
+use self::host_update::*;
 use self::logs::*;
 use self::messages::*;
 use self::mirrors::*;
@@ -461,6 +463,8 @@ pub async fn start(host: &str, port: u16, plugin_dir: String, config_token: Stri
         .route("/api/mirrors/select", put(api_mirror_select))
         .route("/api/restart", post(api_restart))
         .route("/api/restart-progress", get(api_restart_progress))
+        .route("/api/host-update/check", get(api_host_update_check))
+        .route("/api/host-update/apply", post(api_host_update_apply))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth_middleware,

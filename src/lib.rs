@@ -10,6 +10,7 @@ pub mod notice;
 pub mod request;
 
 pub mod plugin;
+pub mod self_update;
 pub mod sub_type;
 pub mod webui;
 

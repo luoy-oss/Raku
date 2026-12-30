@@ -31,6 +31,13 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 插件商店的「安装中... / 更新中...」只作用于被点击的安装或更新按钮，失败会恢复原按钮文案；确认弹窗按钮保持固定的「确认」。
 
+## 宿主更新
+
+右上角「更新」按钮会检查 GitHub Release 中比当前版本更新的发布，确认后下载当前平台二进制并暂存到同目录，
+随后复用重启流程完成替换：Linux 原子覆盖后 exec 新进程，Windows 把旧程序改名为 `.old` 后换入新文件并拉起新进程。
+进度显示在右下角下载面板（分组「宿主更新」）；更新失败不会改动当前程序也不重启。
+当前版本为预发布时可升级到预发布或稳定版，稳定版只看稳定发布；当前支持 x86_64 Windows/Linux。
+
 ## 功能标签页
 
 顶部统计条常驻显示运行时间、插件数量与 Napcat 连接状态，下面按标签页组织功能。
@@ -125,6 +132,8 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 | `/api/download-progress` | GET | 下载进度 SSE |
 | `/api/mirrors` | GET | 镜像状态 |
 | `/api/mirrors/select` | PUT | 手动指定镜像 |
+| `/api/host-update/check` | GET | 检查宿主是否有新 Release |
+| `/api/host-update/apply` | POST | 下载并暂存宿主更新 |
 | `/api/restart` | POST | 请求进程重启 |
 | `/api/restart-progress` | GET | 重启进度 SSE |
 

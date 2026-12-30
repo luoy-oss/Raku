@@ -18,6 +18,9 @@ cargo build --release
 ./target/release/luo9_bot
 ```
 
+部署后可在 WebUI 右上角点「更新」直接检查并下载新版本二进制（x86_64 Windows/Linux），无需重新拉仓库编译；
+更新会暂存到当前程序同目录并在重启后生效，失败时保留旧程序。
+
 ## systemd 服务（Linux）
 
 创建 `/etc/systemd/system/luo9-bot.service`：

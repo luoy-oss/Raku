@@ -15,8 +15,26 @@ fn restart_current_process() -> Result<()> {
     Err(error.into())
 }
 
+#[cfg(windows)]
+fn spawn_restarted_process() -> Result<()> {
+    let executable = std::env::current_exe()?;
+    std::process::Command::new(executable)
+        .args(std::env::args_os().skip(1))
+        .env("LUO9_RESTART_DELAY_MS", "800")
+        .spawn()?;
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Windows 更新替换后新进程稍等旧进程退出，避开同一 WebUI 端口的短暂占用
+    if let Ok(delay) = std::env::var("LUO9_RESTART_DELAY_MS")
+        && let Ok(delay_ms) = delay.parse::<u64>()
+    {
+        std::thread::sleep(std::time::Duration::from_millis(delay_ms.min(3000)));
+    }
+    luo9_bot::self_update::cleanup_stale_files();
+
     loop {
         info!("正在初始化应用...");
         let mut ctx: LNContext = LNContext::initialize().await?;
@@ -83,13 +101,37 @@ async fn main() -> Result<()> {
 
                     ctx.shutdown().await;
 
+                    let updated = match luo9_bot::self_update::apply_staged_update() {
+                        Ok(applied) => applied,
+                        Err(error) => {
+                            tracing::warn!("应用暂存的宿主更新失败: {}", error);
+                            false
+                        }
+                    };
+                    if updated {
+                        info!("已应用暂存的宿主更新");
+                    }
+
                     #[cfg(unix)]
                     {
                         info!("资源已释放，即将替换当前进程...");
                         return restart_current_process();
                     }
 
-                    #[cfg(not(unix))]
+                    #[cfg(windows)]
+                    {
+                        if updated {
+                            info!("正在启动新版本进程...");
+                            spawn_restarted_process()?;
+                            std::process::exit(0);
+                        }
+                        luo9_bot::RESTART_TX.send(false).ok();
+                        info!("资源已释放，即将重新初始化...");
+                        tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+                        continue;
+                    }
+
+                    #[cfg(not(any(unix, windows)))]
                     {
                         luo9_bot::RESTART_TX.send(false).ok();
                         info!("资源已释放，即将重新初始化...");

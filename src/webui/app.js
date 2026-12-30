@@ -1368,8 +1368,9 @@
   }
 
   function setRestartButtonDisabled(disabled) {
-    const btn = document.querySelector('.btn-restart');
-    if (btn) btn.disabled = disabled;
+    document.querySelectorAll('.btn-restart').forEach(btn => {
+      btn.disabled = disabled;
+    });
   }
 
   function clearRestartPolling() {
@@ -1412,6 +1413,82 @@
     }
   };
 
+  // 宿主自更新：检查 GitHub Release，下载当前平台二进制并暂存，再复用重启流程替换
+  window.updateHost = async function () {
+    const btn = document.getElementById('host-update-btn');
+    const originalLabel = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '检查中...';
+    }
+    let restarting = false;
+    let downloading = false;
+    try {
+      const checkResp = await fetch(apiUrl('/api/host-update/check'), { cache: 'no-store' });
+      const check = await checkResp.json();
+      if (!check.ok) {
+        showToast(check.message || '检查更新失败', false);
+        return;
+      }
+      if (!check.has_update) {
+        showToast(`当前已是最新版本 v${check.current_version}`, true);
+        return;
+      }
+      const confirmed = await showConfirm(
+        '更新宿主程序',
+        `发现新版本 v${check.latest_version}（当前 v${check.current_version}）。\n下载完成后会重启程序并重新加载所有插件，是否继续？`
+      );
+      if (!confirmed) return;
+      const previousInstanceId = await fetchCurrentInstanceId();
+      if (previousInstanceId === null) {
+        showToast('无法确认当前实例状态，请刷新页面后重试', false);
+        return;
+      }
+      downloading = true;
+      if (btn) btn.textContent = '下载中...';
+      prepareDownloadProgress('宿主更新', `正在下载 v${check.latest_version}...`);
+      const applyResp = await fetch(apiUrl('/api/host-update/apply'), { method: 'POST' });
+      const apply = await applyResp.json();
+      if (!apply.ok) {
+        const message = apply.message || '宿主更新失败';
+        showToast(message, false);
+        reportDownloadError('宿主更新', message);
+        return;
+      }
+      updateDownloadProgress({
+        plugin_name: '宿主更新',
+        status: 'success',
+        message: apply.message || '宿主更新已就绪',
+        progress: 1.0,
+      });
+      showToast(apply.message, true);
+      restarting = true;
+      if (btn) btn.textContent = originalLabel;
+      clearRestartPolling();
+      setRestartButtonDisabled(true);
+      showRestartProgress();
+      updateRestartProgress('restarting', '更新已下载，正在重启...', 0);
+      const restartResp = await fetch(apiUrl('/api/restart'), { method: 'POST' });
+      const restartData = await restartResp.json();
+      if (!restartData.ok) {
+        restarting = false;
+        const message = '重启失败: ' + restartData.message;
+        showToast(message, false);
+        updateRestartProgress('error', message, null);
+        setRestartButtonDisabled(false);
+        return;
+      }
+      waitForRestart(previousInstanceId, Date.now());
+    } catch (e) {
+      if (downloading) reportDownloadError('宿主更新', '更新请求失败: ' + e.message);
+      showToast('宿主更新请求失败: ' + e.message, false);
+    } finally {
+      if (!restarting && btn) {
+        btn.disabled = false;
+        btn.textContent = originalLabel;
+      }
+    }
+  };
   function waitForRestart(previousInstanceId, startedAt) {
     const poll = async () => {
       restartPollTimer = null;
