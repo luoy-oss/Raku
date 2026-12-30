@@ -304,6 +304,36 @@ data: {"plugin_name":"example","status":"success","message":"安装成功","prog
 
 更新原始 TOML 配置文本。
 
+### GET /api/host-update/check
+
+检查宿主是否有可用更新：请求 GitHub Releases（`luo9-bot/luo9_bot`），复用当前 raw 镜像并行竞争。
+
+```json
+{
+  "ok": true,
+  "has_update": true,
+  "current_version": "0.1.0-beta.26",
+  "latest_version": "0.1.0-beta.27",
+  "latest_tag": "v0.1.0-beta.27",
+  "published_at": "2026-12-30T00:00:00Z",
+  "asset_name": "luo9_bot.exe",
+  "download_size": 12345678
+}
+```
+
+当前版本带 `-`（预发布）时可选预发布与稳定发布，稳定版只考虑非预发布；
+只选择包含当前平台产物（x86_64 Windows `luo9_bot.exe` / Linux `luo9_bot`）且版本更新的最高发布。
+没有更新时 `has_update = false`，只返回 `ok`、`current_version` 与 `asset_name`；来源全部失败返回 502，当前平台无更新包返回 400。
+
+### POST /api/host-update/apply
+
+重新检查最新发布，复用 release 镜像与 `/api/download-progress`（分组名「宿主更新」）下载当前平台二进制，
+校验大小与可执行文件魔数（Windows `MZ`、Linux `\x7fELF`）后，原子写入当前程序同目录的 `<程序名>.new` 并设置可执行权限。
+
+成功返回 `{"ok": true, "message": "宿主更新 v0.1.0-beta.27 已下载并暂存，重启后生效"}`；
+暂存文件在下次重启时应用：Linux 直接覆盖并 exec 新进程，Windows 将旧程序改名为 `<程序名>.old` 后换入新文件并拉起新进程。
+失败不改动旧程序，下载失败返回 502，落盘失败返回 500；已是最新返回 400。
+
 ### POST /api/restart
 
 请求进程重启：先向进度通道发送 `status = "restarting"` 事件，再触发宿主重启信号，随后进程自行释放资源并重新初始化。
@@ -332,3 +362,4 @@ WebUI 点击重启后显示重启进度面板，并每秒轮询一次 `GET /api/
 | 401 | 未认证 |
 | 404 | 资源不存在 |
 | 500 | 服务器内部错误 |
+| 502 | 上游来源（GitHub API / 镜像 / 下载）失败 |

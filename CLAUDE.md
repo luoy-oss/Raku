@@ -157,6 +157,7 @@ src/
 ├── config.rs            # LNConfig，按 LUO9_CONFIG → ~/.luo9/config/default.toml → config/default.toml 顺序加载
 ├── error.rs             # LNErr (thiserror)，crate 级 Result<T> 别名
 ├── sub_type.rs          # SubType 枚举（34 个 OneBot 子类型变体，含 None/GroupName/GrayTip/Disband），手动 serde 实现
+├── self_update.rs       # 宿主二进制自更新：更新包校验、暂存与重启时替换
 ├── connection/
 │   ├── receiver.rs      # WebSocket 服务端，接收 Napcat 推送
 │   └── sender/
@@ -202,6 +203,7 @@ src/
 │   ├── download.rs      # 并行下载竞争、进度推送与来源实测速度排序
 │   ├── semver.rs        # 语义化版本比较、测试版版本转换与平台识别
 │   ├── beta.rs          # GitHub Release 测试版查询、缓存与类型化限流错误
+│   ├── host_update.rs   # 宿主更新检查与下载：Release 筛选、魔数校验暂存并复用重启
 │   ├── plugins.rs       # 插件扫描、启停/热重载、删除、优先级与阻断
 │   ├── update.rs        # 换版写路径：单插件更新、一键批量更新、商店安装、待更新筛选
 │   ├── upload.rs        # 手动上传写路径：文件名校验、替换旧文件并立即加载
@@ -255,6 +257,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 - 点击右上角「重启」后，前端展示重启进度并每秒轮询 `/api/status` 的 `instance_id`（每次 WebUI 启动生成的毫秒时间戳），旧实例退出期间连接失败自动重试，检测到新实例后自动刷新页面，无需手动 F5；60 秒超时则保留错误提示并恢复重启按钮
 - `[webui].token` 为空时重启会生成新 token，轮询收到 401 后提示改用启动日志中的新访问地址
 - 插件商店「安装中... / 更新中...」只作用于被点击的安装或更新按钮，失败或请求异常会恢复原按钮文案；确认弹窗按钮保持固定文案
+- 右上角「更新」调用 `/api/host-update/check` 与 `/api/host-update/apply`：检查 GitHub Release 并下载当前平台二进制，校验大小与可执行文件魔数后暂存为 `<程序名>.new`，再复用重启流程应用；Linux 覆盖后 exec，Windows 把旧程序改名为 `.old`、换入新文件并拉起新进程（新进程启动延时 800ms 避开端口占用）。`src/self_update.rs` 负责校验/暂存/替换，`src/webui/host_update.rs` 负责发布筛选与下载接口；无新增配置项
 
 ### API 端点
 
@@ -293,6 +296,8 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 | `/api/download-progress` | GET | 下载进度 SSE 推送（Server-Sent Events） | 是 |
 | `/api/mirrors` | GET | 镜像健康状态（可用镜像列表、延迟） | 是 |
 | `/api/mirrors/select` | PUT | 手动指定镜像（JSON body: `{mirror, mirror_type}`，`mirror_type` 取 `raw`/`release`；`mirror` 传空串恢复自动选择，清空时仍需提供 `mirror_type`） | 是 |
+| `/api/host-update/check` | GET | 检查宿主是否有新 Release（当前平台产物） | 是 |
+| `/api/host-update/apply` | POST | 下载并暂存宿主更新（重启后生效） | 是 |
 | `/api/restart` | POST | 请求进程重启 | 是 |
 | `/api/restart-progress` | GET | 重启进度 SSE 推送 | 是 |
 
@@ -322,7 +327,7 @@ INFO  WebUI 启动于 http://127.0.0.1:27080?token=a1b2c3d4e5f67890
 
 ## 技术债务
 
-1. **测试覆盖不均**：宿主侧共 120 个单元测试（`src/` 下 `#[test]` / `#[tokio::test]` 统计），集中在 webui（56 个：tests.rs 32、tests_http.rs 18、logs.rs 3、upload.rs 3，含历史日志文件名校验、列表排序与尾部读取、上传目标校验与落盘加载、状态响应实例标识）、plugin/task（9 个，同名覆盖、按名取消、到期匹配、下次触发时间、日期修饰符与字段边界/范围步长校验）、plugin/loader（6 个，命名、失败原因与文件定位）、plugin/log_bridge（3 个，日志载荷解析与宿主格式重放）、message/napcat（5 个）、notice/napcat（2 个，字符串数字字段与戳一戳分类）、request/napcat（1 个）、event/napcat（1 个）、plugin/manager（5 个，存活巡检、加载失败记录、未加载插件禁用与重载路径）、message/history（4 个，摘要与增量游标）、connection/sender（4 个）、plugin/lifecycle（4 个，等待退出不持有管理器锁、超时结果明确、退出回调超时、无回调不等待）、plugin/sender（2 个）、plugin/runtime（2 个）、config（3 个）、connection/receiver（1 个）、plugin/bus（1 个）、plugin/dispatch（1 个）、plugin/version（1 个）、utils（9 个：logger 3、log_file 3、log_format 2、number 1）等；handler 仍无测试
+1. **测试覆盖不均**：宿主侧共 126 个单元测试（`src/` 下 `#[test]` / `#[tokio::test]` 统计），集中在 webui（58 个：tests.rs 32、tests_http.rs 18、logs.rs 3、upload.rs 3、host_update.rs 2，含历史日志文件名校验、列表排序与尾部读取、上传目标校验与落盘加载、状态响应实例标识、宿主 Release 筛选与通道过滤）、self_update（2 个，更新包魔数校验与暂存路径）、plugin/task（9 个，同名覆盖、按名取消、到期匹配、下次触发时间、日期修饰符与字段边界/范围步长校验）、plugin/loader（6 个，命名、失败原因与文件定位）、plugin/log_bridge（3 个，日志载荷解析与宿主格式重放）、message/napcat（5 个）、notice/napcat（2 个，字符串数字字段与戳一戳分类）、request/napcat（1 个）、event/napcat（1 个）、plugin/manager（5 个，存活巡检、加载失败记录、未加载插件禁用与重载路径）、message/history（4 个，摘要与增量游标）、connection/sender（4 个）、plugin/lifecycle（4 个，等待退出不持有管理器锁、超时结果明确、退出回调超时、无回调不等待）、plugin/sender（2 个）、plugin/runtime（2 个）、config（3 个）、connection/receiver（1 个）、plugin/bus（1 个）、plugin/dispatch（1 个）、plugin/version（1 个）、utils（9 个：logger 3、log_file 3、log_format 2、number 1）等；handler 仍无测试
 2. **错误处理不统一**：三种模式并存——`LNErr`/`Box<dyn Error>`/`String`，应统一为 `LNErr`
 3. **无 rustfmt/clippy 配置文件**：仓库已移除自动 CI 检查工作流（`.github/workflows/ci.yml`），保留 `.github/workflows/build.yml` 与 `.github/workflows/publish.yml` 用于 tag 构建与注册表发布；质量检查需本地手动执行 `cargo fmt --check` 与 `cargo clippy --all-targets -- -D warnings`（当前基线全绿），也还没有 `rustfmt.toml` / `clippy.toml` 去固定细粒度规则
 
